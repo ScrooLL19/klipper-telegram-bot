@@ -11,7 +11,7 @@ try:
 except ImportError:  # Windows: блокировка второго экземпляра недоступна / no flock on Windows
     fcntl = None
 
-VERSION = "1.7.9"
+VERSION = "1.7.10"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -146,7 +146,7 @@ LANG = {
         "print_error": "❌ <b>Ошибка печати:</b>",
         "print_cancelled": "⏹ <b>Печать остановлена/отменена:</b>",
         "cancelled_before_start": "ℹ️ Печать отменена до начала: расход и брак не зафиксированы.",
-        "waste_reset_done": "🧹 Счётчики брака обнулены.",
+        "cancel_used": "🔻 <b>Израсходовано (не брак):</b>",
         "missed_end": "⏹ <b>Пропущенное завершение печати (статус: %s):</b>",
         "file": "• Файл: <b>%s</b>",
         "duration": "• Длительность: <b>~%s</b>",
@@ -350,7 +350,7 @@ LANG = {
         "print_error": "❌ <b>Print error:</b>",
         "print_cancelled": "⏹ <b>Print stopped/cancelled:</b>",
         "cancelled_before_start": "ℹ️ Print cancelled before the start: no usage or waste recorded.",
-        "waste_reset_done": "🧹 Waste counters reset.",
+        "cancel_used": "🔻 <b>Consumed (not waste):</b>",
         "missed_end": "⏹ <b>Missed print completion (status: %s):</b>",
         "file": "• File: <b>%s</b>",
         "duration": "• Duration: <b>~%s</b>",
@@ -1929,13 +1929,18 @@ def handle_missed_job_end(old_fname):
         # A missed non-completed job: actual usage only, never the whole model.
         record_material_usage(meta, umm, old_fname, allow_estimate=False)
         w, direct, full, _, depr = calc_costs(meta, dur, umm, allow_estimate=False)
-        record_waste(w, direct)
+        # Брак фиксируем только при реальной ошибке: отмена браком не считается.
+        # Waste is recorded only for a real error; a cancel is not waste.
+        if status == "error":
+            record_waste(w, direct)
         spool_notes = deduct_spool_weight(old_fname, meta, w)
         update_counters(0)
         lines = [t("missed_end", esc(status or t("unknown"))),
             t("file", esc(old_fname)),
             t("print_time", format_dur(dur))]
         if w > 0:
+            if status != "error":
+                lines.extend(["", t("cancel_used")])
             lines.append(t("filament_used", w))
         if spool_notes:
             lines.extend(["", spool_notes])
@@ -2327,17 +2332,6 @@ def _handle_update(item):
     if txt.startswith("/stats"): tg_send(format_stats(), MAIN_KB)
     elif txt.startswith("/consumables"): tg_send(format_consumables(), MAIN_KB)
     elif txt.startswith("/status"): send_usb_photo(format_status(), MAIN_KB)
-    elif txt.startswith("/resetwaste"):
-        # Обнуление счётчиков брака после исправления учёта отмен.
-        # Reset waste counters after the cancellation accounting fix.
-        def _reset_waste(st):
-            st["waste_g"] = 0.0
-            st["waste_rub"] = 0.0
-            st["week_waste_g"] = 0.0
-            st["week_waste_rub"] = 0.0
-
-        mutate_state(_reset_waste)
-        tg_send(t("waste_reset_done"), MAIN_KB)
     elif txt.startswith("/spools"): view, kb = build_spools_view(); tg_send(view, kb)
     elif txt.startswith(("/start", "/help")): awaiting_spool = False; edit_spool_id = None; tg_send(t("panel_title"), MAIN_KB)
 
@@ -3553,8 +3547,6 @@ class WebAppHandler(BaseHTTPRequestHandler):
                 self._handle_light_toggle()
             elif path == "/api/settings/language":
                 self._handle_language(params)
-            elif path == "/api/waste/reset":
-                self._handle_waste_reset()
             elif path == "/api/update/status":
                 self._send_json(200, {
                     "ok": True,
@@ -3586,20 +3578,6 @@ class WebAppHandler(BaseHTTPRequestHandler):
             log.exception("API Error on %s: %s", path, e)
             # Внутренние детали не отдаём клиенту / do not leak internals to the client
             self._send_json(500, {"error": "internal error"})
-
-    def _handle_waste_reset(self):
-        """Обнуляет счётчики брака, испорченные отменами до старта.
-        Resets waste counters polluted by cancels before the start."""
-
-        def _apply(st):
-            st["waste_g"] = 0.0
-            st["waste_rub"] = 0.0
-            st["week_waste_g"] = 0.0
-            st["week_waste_rub"] = 0.0
-
-        mutate_state(_apply)
-        _invalidate_panel_cache()
-        self._send_json(200, {"ok": True})
 
     def _handle_spool_delta(self, params):
         sid = _as_int(params.get("id"))
@@ -4317,14 +4295,19 @@ while True:
             # otherwise a cancel before the start wastes the whole model.
             record_material_usage(meta, used_mm, fname, allow_estimate=False)
             w, direct, full, _, depr = calc_costs(meta, print_dur, used_mm, allow_estimate=False)
-            record_waste(w, direct)
+            # Брак фиксируем только при реальной ошибке принтера. Отмена браком
+            # не считается: пластик списывается с катушки, но потери — нет.
+            # Waste only on a real printer error. A cancel is not waste:
+            # filament is deducted from the spool, but no loss is recorded.
+            if state == "error":
+                record_waste(w, direct)
             spool_notes = deduct_spool_weight(fname, meta, w)
             lines = [t("print_error") if state == "error" else t("print_cancelled")]
             if state == "error" and msg:
                 lines.append(t("reason", esc(msg)))
             lines.append(t("file", esc(fname)))
             if w > 0.5 or direct > 0.5:
-                lines.extend(["", t("waste_title"),
+                lines.extend(["", t("waste_title") if state == "error" else t("cancel_used"),
                     t("waste_filament", w),
                     t("waste_cost", money(direct), money(full))])
             if spool_notes: lines.extend(["", spool_notes])

@@ -573,7 +573,6 @@
     <div class="card">
       <div class="title" data-i18n="stats_summary">📈 Сводка и затраты</div>
       <div id="stats-summary"></div>
-      <button class="btn btn-sm" id="btn-reset-waste" style="margin-top:8px" onclick="resetWaste(this)" data-i18n="waste_reset">🧹 Обнулить брак</button>
     </div>
     <div class="card">
       <div class="title" data-i18n="stats_materials">🧵 Расход по типам пластика</div>
@@ -942,7 +941,6 @@
         "spool_saved": "Катушка сохранена",
         "confirm_delete": "Удалить катушку?",
         "confirm_short": "Точно?",
-        "waste_reset": "🧹 Обнулить брак",
         "slot_refine": "Уточнить",
         "slot_pick_title": "Слот {0}: какая катушка стоит?",
         "slot_auto": "Авто (по цвету CFS)",
@@ -1110,7 +1108,6 @@
         "spool_saved": "Spool saved",
         "confirm_delete": "Delete spool?",
         "confirm_short": "Sure?",
-        "waste_reset": "🧹 Clear waste",
         "slot_refine": "Change",
         "slot_pick_title": "Slot {0}: which spool is loaded?",
         "slot_auto": "Auto (CFS colour)",
@@ -1897,36 +1894,6 @@
         closeSpoolModal();
         loadState(true);
       }).catch(() => notify(t('spool_error')));
-    }
-
-    function resetWaste(btn) {
-      // Двухшаговое подтверждение в самой кнопке, без модальных диалогов.
-      // Two-step confirmation in the button itself, no modal dialogs.
-      if (btn && btn.dataset.confirm !== '1') {
-        btn.dataset.confirm = '1';
-        btn.dataset.label = btn.textContent;
-        btn.textContent = t('confirm_short');
-        setTimeout(() => {
-          if (btn.dataset.confirm === '1') {
-            btn.dataset.confirm = '';
-            btn.textContent = btn.dataset.label || t('waste_reset');
-          }
-        }, 4000);
-        return;
-      }
-      apiPost('/api/waste/reset', {}).then(res => {
-        if (!res || res.ok === false) {
-          if (btn) { btn.dataset.confirm = ''; btn.textContent = btn.dataset.label || t('waste_reset'); }
-          notify(t('settings_error'));
-          return;
-        }
-        btn.dataset.confirm = '';
-        btn.textContent = btn.dataset.label || t('waste_reset');
-        loadState(true);
-      }).catch(() => {
-        if (btn) { btn.dataset.confirm = ''; btn.textContent = btn.dataset.label || t('waste_reset'); }
-        notify(t('settings_error'));
-      });
     }
 
     function renderStats() {

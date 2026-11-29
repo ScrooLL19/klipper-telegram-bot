@@ -328,10 +328,22 @@ def check_features():
         ok("currency defaults to RUB + ui_prefs persistence")
     else:
         fail("currency persistence", "expected RUB default and ui_prefs.json")
-    if "_handle_waste_reset" in py and "/resetwaste" in py and "waste_reset" in html:
-        ok("waste counters reset (bot + panel)")
+    # 1.7.10: отмена не считается браком; отдельного сброса брака больше нет.
+    # 1.7.10: a cancel is not waste; the separate waste reset is gone.
+    leftover = [n for n in ("_handle_waste_reset", "/resetwaste", "/api/waste/reset",
+                            "btn-reset-waste", "resetWaste")
+                if n in py or n in html]
+    if leftover:
+        fail("no waste reset leftovers", ", ".join(leftover))
     else:
-        fail("waste reset", "expected /resetwaste and the panel button")
+        ok("waste reset controls removed (bot + panel)")
+    waste_ok = (re.search(r'if state == "error":\s*\n\s*record_waste\(', py)
+                and re.search(r'if status == "error":\s*\n\s*record_waste\(', py)
+                and "cancel_used" in py)
+    if waste_ok:
+        ok("cancel is not counted as waste (error only)")
+    else:
+        fail("cancel vs waste", "record_waste must run only for state/status == error")
 
 
 def check_line_endings():
