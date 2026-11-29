@@ -207,6 +207,17 @@ def check_currency():
         ok("spool tracking is config-only")
     else:
         fail("spool tracking", "expected no #spool-toggle in the panel and a config.ini option")
+    # Модалка катушки: подписи, режим взвешивания, палитра, hex и диалоги Telegram.
+    # Spool modal: labels, weigh mode, palette, hex and Telegram dialogs.
+    if ("spool_bad_weight" in html and "data-i18n-ph" in html
+            and "askConfirm" in html and "spool_edit_title" in html):
+        ok("spool modal: labels, weigh mode, Telegram confirm")
+    else:
+        fail("spool modal", "expected labels, data-i18n-ph, askConfirm and edit title")
+    if '"palette": _palette_payload()' in py:
+        ok("spool palette in payload")
+    else:
+        fail("spool palette", "expected palette in the panel payload")
 
 
 def check_features():
@@ -249,6 +260,46 @@ def check_features():
         fail("webapp new blocks", ", ".join(absent))
     else:
         ok("webapp new blocks (job, archive, efficiency, forecast)")
+    # Причина паузы и отчёт о возобновлении печати.
+    # Pause reason and the resume report.
+    pause_need = ("def get_pause_reason", "pause_started_at", "print_resumed", "pause_lasted")
+    pause_absent = [name for name in pause_need if name not in py]
+    if pause_absent:
+        fail("pause reason / resume", ", ".join(pause_absent))
+    else:
+        ok("pause reason + resume notification")
+    # Клик по столбцу графика: по дням отдаются модели, метры и стоимость.
+    # Bar-chart click: per-day jobs, meters and cost are provided.
+    chart_need_py = ("d_jobs", "days_jobs", "days_meters", "days_cost")
+    chart_need_html = ("chart-info", "onChartClick", "chart_day_info")
+    chart_absent = [n for n in chart_need_py if n not in py] + [n for n in chart_need_html if n not in html]
+    if chart_absent:
+        fail("daily chart details", ", ".join(chart_absent))
+    else:
+        ok("daily chart details (jobs, meters, cost on click)")
+    # Камера: собственный таймер, пауза при скрытой странице, серверный кэш кадра.
+    # Camera: own timer, paused when hidden, server-side frame cache.
+    cam_absent = [n for n in ("_get_cam_frame", "CAM_FRAME_TTL", "_cam_cache") if n not in py]
+    cam_absent += [n for n in ("CAM_INTERVAL_MS", "camActive", "visibilitychange") if n not in html]
+    if cam_absent:
+        fail("camera timer / frame cache", ", ".join(cam_absent))
+    else:
+        ok("camera timer + frame cache")
+    # Склад: кнопка «Добавить» в шапке карточки и поиск по катушкам.
+    # Inventory: the add button lives in the card header and search is available.
+    inv_absent = [n for n in ("spool-search", "spoolQuery", "spool_not_found") if n not in html]
+    if inv_absent:
+        fail("inventory search / header add", ", ".join(inv_absent))
+    else:
+        ok("inventory search + header add button")
+    # Архив: карточка модели с превью через /api/model (без 3D-вьюера).
+    # Archive: model card with a preview via /api/model (no 3D viewer).
+    arch_absent = [n for n in ("_handle_model", '"/api/model"', "get_file_meta_cached") if n not in py]
+    arch_absent += [n for n in ("model-modal", "openModelCard", "data-archive-index") if n not in html]
+    if arch_absent:
+        fail("archive model card", ", ".join(arch_absent))
+    else:
+        ok("archive model card (preview via /api/model)")
 
 
 def check_line_endings():

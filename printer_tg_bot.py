@@ -11,7 +11,7 @@ try:
 except ImportError:  # Windows: блокировка второго экземпляра недоступна / no flock on Windows
     fcntl = None
 
-VERSION = "1.7.6"
+VERSION = "1.7.8"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -135,6 +135,13 @@ LANG = {
         "print_started": "🖨 <b>Начало печати:</b>",
         "print_completed": "🏁 <b>Печать завершена:</b>",
         "print_paused": "⏸ <b>Печать на паузе</b>",
+        "print_resumed": "▶️ <b>Печать возобновлена</b>",
+        "pause_lasted": "• Пауза длилась: <b>%s</b>",
+        "status_pause_reason": "• Причина: %s",
+        "pause_reason_filament": "датчик не видит филамент (кончился пруток)",
+        "pause_reason_error": "ошибка принтера: %s",
+        "pause_reason_message": "%s",
+        "pause_reason_idle": "принтер простаивает, причина не указана",
         "filament_out": "⚠️ <b>Кончился филамент!</b>\nПечать на паузе.",
         "print_error": "❌ <b>Ошибка печати:</b>",
         "print_cancelled": "⏹ <b>Печать остановлена/отменена:</b>",
@@ -328,6 +335,13 @@ LANG = {
         "print_started": "🖨 <b>Print started:</b>",
         "print_completed": "🏁 <b>Print completed:</b>",
         "print_paused": "⏸ <b>Print paused</b>",
+        "print_resumed": "▶️ <b>Print resumed</b>",
+        "pause_lasted": "• Pause lasted: <b>%s</b>",
+        "status_pause_reason": "• Reason: %s",
+        "pause_reason_filament": "filament sensor triggered (runout)",
+        "pause_reason_error": "printer error: %s",
+        "pause_reason_message": "%s",
+        "pause_reason_idle": "printer is idle, reason not reported",
         "filament_out": "⚠️ <b>Filament out!</b>\nPrint paused.",
         "print_error": "❌ <b>Print error:</b>",
         "print_cancelled": "⏹ <b>Print stopped/cancelled:</b>",
@@ -800,6 +814,9 @@ if not re.match(r"^-?\d+$", str(CHAT_ID)):
 last_state = None
 last_fname = ""
 last_update_id = 0
+# Момент входа в паузу — для отчёта о длительности после возобновления.
+# Pause start timestamp — used to report the pause duration on resume.
+pause_started_at = None
 awaiting_spool = False
 edit_spool_id = None
 print_start_files = set()
@@ -1257,7 +1274,9 @@ def money(value, decimals=0):
 
 COLOR_PALETTE = (
     ((228, 238, 155), "Светло-желтый", "Желтый"),
-    ((252, 130, 115), "Коралловый", "Розовый"),
+    # На принтере этот оттенок выглядит розовым: каноническое имя — «Розовый».
+    # On the printer this shade looks pink: the canonical name is "Розовый".
+    ((252, 130, 115), "Розовый", "Розовый"),
     ((15, 105, 250), "Синий", "Синий"),
     ((85, 235, 95), "Салатовый", "Салатовый"),
     ((240, 125, 40), "Оранжевый", "Оранжевый"),
@@ -1841,6 +1860,80 @@ def format_dur(sec):
     h, m = int(sec // 3600), int((sec % 3600) // 60)
     return t("dur_hm", h, m) if h > 0 else t("dur_m", m)
 
+_FILAMENT_OBJ_CACHE = {"names": None, "ts": 0.0}
+
+
+def _filament_objects():
+    """Имена датчиков филамента (кэш на 10 минут).
+    Filament sensor object names (cached for 10 minutes)."""
+    now = time.time()
+    if _FILAMENT_OBJ_CACHE["names"] is not None and now - _FILAMENT_OBJ_CACHE["ts"] < 600:
+        return _FILAMENT_OBJ_CACHE["names"]
+    names = []
+    try:
+        objs = moonraker_get("/printer/objects/list", 4).get("objects") or []
+        names = [o for o in objs
+                 if o.startswith("filament_switch_sensor") or o.startswith("filament_motion_sensor")]
+    except Exception:
+        pass
+    _FILAMENT_OBJ_CACHE.update({"names": names, "ts": now})
+    return names
+
+
+def _query_filament_sensors():
+    names = _filament_objects()
+    if not names:
+        return {}
+    query = "&".join(urllib.parse.quote(n) for n in names)
+    try:
+        return moonraker_get("/printer/objects/query?" + query, TIMEOUT_MOONRAKER).get("status", {}) or {}
+    except Exception:
+        return {}
+
+
+def _idle_timeout_state():
+    try:
+        res = moonraker_get("/printer/objects/query?idle_timeout", 4).get("status", {}) or {}
+        return str((res.get("idle_timeout") or {}).get("state") or "")
+    except Exception:
+        return ""
+
+
+def get_pause_reason(st=None):
+    """Причина паузы: print_stats.message -> датчики филамента -> idle_timeout.
+    Pause reason: message -> filament sensors -> idle_timeout.
+    Возвращает (kind, detail); kind: filament/error/message/idle/''."""
+    st = st or get_print_stats()
+    ps = (st or {}).get("print_stats", {}) or {}
+    msg = str(ps.get("message") or "").strip()
+    low = msg.lower()
+    if msg and low not in ("ok", "unknown"):
+        if any(k in low for k in ("filament", "runout", "out of")):
+            return "filament", msg
+        if any(k in low for k in ("error", "fail", "!!")):
+            return "error", msg
+        return "message", msg
+    for _name, obj in (_query_filament_sensors() or {}).items():
+        if isinstance(obj, dict) and obj.get("filament_detected") is False:
+            return "filament", ""
+    if _idle_timeout_state().lower() in ("idle", "ready"):
+        return "idle", ""
+    return "", ""
+
+
+def pause_reason_text(kind, detail=""):
+    """Локализованная причина паузы (пустая строка, если неизвестна)."""
+    if kind == "filament":
+        return t("pause_reason_filament")
+    if kind == "error":
+        return t("pause_reason_error", esc(detail or "—"))
+    if kind == "message":
+        return t("pause_reason_message", esc(detail))
+    if kind == "idle":
+        return t("pause_reason_idle")
+    return ""
+
+
 def format_status():
     st = get_print_stats()
     if not st: return t("printer_unavailable")
@@ -1863,6 +1956,10 @@ def format_status():
     if info.get("current_layer") is not None and info.get("total_layer"):
         p_str += t("status_layer", info["current_layer"], info["total_layer"])
     lines.append(p_str)
+    if state == "paused":
+        reason = pause_reason_text(*get_pause_reason(st))
+        if reason:
+            lines.append(t("status_pause_reason", reason))
     est = get_file_meta(fname).get("estimated_time", 0)
     if est > dur:
         rem = est - dur
@@ -2140,7 +2237,8 @@ WEBAPP_FILE = os.path.join(BASE_DIR, "webapp.html")
 CLOUDFLARED_BIN = os.path.join(BASE_DIR, "cloudflared")
 PUBLIC_WEBAPP_URL = ""
 WEBAPP_SECRET = uuid.uuid4().hex
-_hist_cache = {"ts": 0.0, "totals": {}, "h7": 0.0, "h30": 0.0, "ok": 0, "hlen": 0, "d_lbl": [], "d_hrs": []}
+_hist_cache = {"ts": 0.0, "totals": {}, "h7": 0.0, "h30": 0.0, "ok": 0, "hlen": 0,
+               "d_lbl": [], "d_hrs": [], "d_jobs": [], "d_m": [], "d_cost": []}
 
 ARCHIVE_LIMIT = 12
 FORECAST_MIN_JOBS = 3
@@ -2225,6 +2323,7 @@ def _get_cached_stats():
     tz = int(cfg("timezone_offset"))
     now_local = datetime.now(timezone.utc) + timedelta(hours=tz)
     days_labels, days_hours = [], []
+    days_jobs, days_meters, days_cost = [], [], []
     day_names = tuple(t("days_short").split(","))
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     for shift in range(6, -1, -1):
@@ -2232,11 +2331,20 @@ def _get_cached_stats():
         days_labels.append("%s %02d" % (day_names[d_dt.weekday()], d_dt.day))
         d_start = d_dt.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(hours=tz)
         ts0 = (d_start - epoch).total_seconds()
-        sec_sum = sum((j.get("print_duration") or 0) for j in history if ts0 <= (j.get("start_time") or 0) < ts0 + 86400)
+        # Детали по дню для клика по столбцу: модели, часы, метры, стоимость.
+        # Per-day details for the bar click: jobs, hours, meters, cost.
+        day_jobs = [j for j in history if ts0 <= (j.get("start_time") or 0) < ts0 + 86400]
+        sec_sum = sum((j.get("print_duration") or 0) for j in day_jobs)
+        mm_sum = sum((j.get("filament_used") or 0) for j in day_jobs)
+        _, day_direct, _, _, _ = calc_costs({}, sec_sum, mm_sum)
         days_hours.append(round(sec_sum / 3600.0, 2))
+        days_jobs.append(len(day_jobs))
+        days_meters.append(round(mm_sum / 1000.0, 2))
+        days_cost.append(round(day_direct))
     _hist_cache.update({
         "ts": time.time(), "totals": totals, "h7": h_7d, "h30": h_30d,
         "ok": ok_all, "hlen": len(history), "d_lbl": days_labels, "d_hrs": days_hours,
+        "d_jobs": days_jobs, "d_m": days_meters, "d_cost": days_cost,
         "rate_h": rate_h, "rate_m": rate_m, "jobs30": len(window),
         "enough30": enough, "span_days": round(span_days, 1),
         "archive": build_archive(history),
@@ -2513,6 +2621,24 @@ def _minimal_webapp_payload():
     }
 
 
+def _palette_payload():
+    """Палитра CFS для выбора цвета катушки в панели (24 оттенка).
+    CFS palette for choosing a spool colour in the panel (24 shades)."""
+    out, seen = [], set()
+    for (r, g, b), exact_name, group in COLOR_PALETTE:
+        hx = "%02x%02x%02x" % (r, g, b)
+        if hx in seen:
+            continue
+        seen.add(hx)
+        out.append({
+            "hex": "#" + hx,
+            "name": exact_name,
+            "name_en": COLOR_EN.get(exact_name, exact_name),
+            "group": group,
+        })
+    return out
+
+
 def _left_pct(left, total):
     """Доля остатка ресурса в процентах (0..100).
     Remaining resource as a percentage of the limit."""
@@ -2536,6 +2662,7 @@ def _build_webapp_payload():
     totals = cs["totals"]
     h_7d, h_30d, ok_all, hlen = cs["h7"], cs["h30"], cs["ok"], cs["hlen"]
     days_labels, days_hours = cs["d_lbl"], cs["d_hrs"]
+    days_jobs, days_meters, days_cost = cs["d_jobs"], cs["d_m"], cs["d_cost"]
     slots_out = []
     slots, active_let = {}, "SINGLE"
     cfs_temp, cfs_hum = "?", "?"
@@ -2644,6 +2771,7 @@ def _build_webapp_payload():
         "has_cfs": HAS_CFS, "cfs_temp": cfs_temp, "cfs_hum": cfs_hum, "slots": slots_out,
         "single_spool_id": st.get("single_spool_id"),
         "spools": sorted([s for s in (st.get("spools") or []) if s.get("rem_g", 0) > 0], key=lambda x: x.get("id", 0)),
+        "palette": _palette_payload(),
         "settings": {
             "language": get_language(),
             "spool_tracking": bool(cfg("spool_tracking", st)),
@@ -2703,7 +2831,8 @@ def _build_webapp_payload():
             "direct_rub": round(direct), "full_rub": round(direct + depr),
             "waste_g": round(st.get("waste_g", 0)), "waste_rub": round(st.get("waste_rub", 0)),
             "materials": mats_m,
-            "days_labels": days_labels, "days_hours": days_hours
+            "days_labels": days_labels, "days_hours": days_hours,
+            "days_jobs": days_jobs, "days_meters": days_meters, "days_cost": days_cost
         }
     }
 
@@ -3190,6 +3319,40 @@ def start_background_workers():
         threading.Thread(target=target, daemon=True).start()
 
 
+# Короткий кэш кадра: несколько вкладок/клиентов не дёргают камеру одновременно.
+# Short frame cache: multiple tabs/clients do not hit the camera at once.
+CAM_FRAME_TTL = 0.7
+_cam_cache = {"ts": 0.0, "data": b""}
+_cam_cache_lock = threading.Lock()
+
+
+def _get_cam_frame(force=False):
+    """Кадр камеры с кэшем CAM_FRAME_TTL; при сбое отдаёт последний удачный.
+    Camera frame cached for CAM_FRAME_TTL; on failure returns the last good one."""
+    global CAM_SNAPSHOT_URL, last_cam_fail_ts
+    now = time.time()
+    if not force and _cam_cache["data"] and now - _cam_cache["ts"] < CAM_FRAME_TTL:
+        return _cam_cache["data"]
+    with _cam_cache_lock:
+        now = time.time()
+        if not force and _cam_cache["data"] and now - _cam_cache["ts"] < CAM_FRAME_TTL:
+            return _cam_cache["data"]
+        if not CAM_SNAPSHOT_URL:
+            return _cam_cache["data"]
+        try:
+            with urllib.request.urlopen(CAM_SNAPSHOT_URL, timeout=TIMEOUT_CAMERA) as r:
+                cand = r.read()
+            if len(cand) > 200:
+                _cam_cache["data"] = cand
+                _cam_cache["ts"] = time.time()
+                return cand
+        except Exception as e:
+            log.warning("WebApp cam err: %s", e)
+            CAM_SNAPSHOT_URL = ""
+            last_cam_fail_ts = time.time()
+        return _cam_cache["data"]
+
+
 class WebAppHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -3231,6 +3394,8 @@ class WebAppHandler(BaseHTTPRequestHandler):
                 self._handle_settings_save(params)
             elif path == "/api/spool/save":
                 self._handle_spool_save(params)
+            elif path == "/api/model":
+                self._handle_model(params)
             elif path == "/api/spool/delete":
                 self._handle_spool_delete(params)
             elif path == "/api/slot/assign":
@@ -3393,35 +3558,64 @@ class WebAppHandler(BaseHTTPRequestHandler):
             name = name[:1].upper() + name[1:]
         grams = _as_float(params.get("rem_g"), 1000.0)
         if grams is None or grams < 0:
-            self._send_json(400, {"error": "bad rem_g"})
+            self._send_json(400, {"ok": False, "error": "bad rem_g"})
             return
+        # Цвет хранится канонически как RRGGBB без решётки.
+        # The colour is stored canonically as RRGGBB without a hash.
+        raw_hex = str(params.get("hex") or "").strip().lower().lstrip("#")
+        if raw_hex and not re.fullmatch(r"[0-9a-f]{6}", raw_hex):
+            self._send_json(400, {"ok": False, "error": "bad hex"})
+            return
+        full_w = _as_float(params.get("full_weight"))
+        if full_w is not None and full_w <= 0:
+            full_w = None
+        tare = _as_float(params.get("tare"))
+        if tare is not None and tare < 0:
+            tare = None
         sid = _as_int(params.get("id"))
 
         def _apply(st):
             spools = st.get("spools") or []
+
+            def _fill(sp):
+                sp["mat"] = mat
+                if name:
+                    sp["name"] = name
+                sp["rem_g"] = round(grams, 1)
+                if raw_hex:
+                    sp["hex"] = raw_hex
+                sp["group"] = normalize_color_group(raw_hex or sp.get("name") or "")
+                if full_w is not None:
+                    sp["full_weight"] = round(full_w, 1)
+                if tare is not None:
+                    sp["tare"] = round(tare, 1)
+                return dict(sp)
+
             if sid:
                 for sp in spools:
                     if sp.get("id") == sid:
-                        sp["mat"] = mat
-                        if name:
-                            sp["name"] = name
-                            sp["group"] = normalize_color_group(name)
-                        sp["rem_g"] = round(grams, 1)
+                        saved = _fill(sp)
                         st["spools"] = spools
-                        return True
-                return False
+                        return saved
+                return None
             new_id = max([int(sp.get("id") or 0) for sp in spools] or [0]) + 1
-            spools.append({
-                "id": new_id, "mat": mat, "name": name or t("new_spool"),
-                "group": normalize_color_group(name), "hex": "", "rem_g": round(grams, 1),
-            })
+            sp = {"id": new_id, "mat": mat, "name": name or t("new_spool"),
+                  "hex": raw_hex or "", "rem_g": round(grams, 1)}
+            sp["group"] = normalize_color_group(raw_hex or sp["name"])
+            if full_w is not None:
+                sp["full_weight"] = round(full_w, 1)
+            if tare is not None:
+                sp["tare"] = round(tare, 1)
+            spools.append(sp)
             st["spools"] = spools
-            return True
+            return dict(sp)
 
-        if not mutate_state(_apply):
-            self._send_json(404, {"error": "spool not found"})
-        else:
-            self._send_json(200, {"ok": True})
+        saved = mutate_state(_apply)
+        if not saved:
+            self._send_json(404, {"ok": False, "error": "spool not found"})
+            return
+        _invalidate_panel_cache()
+        self._send_json(200, {"ok": True, "spool": saved})
 
     def _handle_spool_delete(self, params):
         sid = _as_int(params.get("id"))
@@ -3484,6 +3678,44 @@ class WebAppHandler(BaseHTTPRequestHandler):
             log.warning("Printer cmd %s failed: %s", cmd, e)
             ok = False
         self._send_json(200 if ok else 502, {"ok": ok})
+
+    def _handle_model(self, params):
+        """Метаданные модели и путь к превью для карточки архива.
+        Model metadata and thumbnail path for the archive card."""
+        # Имена G-code могут содержать пробелы и кириллицу, поэтому проверяем
+        # только выход за каталог, а не набор символов.
+        # G-code names may contain spaces and non-ASCII, so only traversal is
+        # rejected here.
+        fname = str(params.get("file") or "").strip().replace("\\", "/")
+        if (not fname or len(fname) > 255 or fname.startswith("/")
+                or any(part in ("", ".", "..") for part in fname.split("/"))):
+            self._send_json(400, {"ok": False, "error": "bad file"})
+            return
+        try:
+            meta = get_file_meta_cached(fname)
+        except Exception as e:
+            log.warning("Model meta failed (%s): %s", fname, e)
+            meta = {}
+        thumbs = meta.get("thumbnails") or []
+        thumb = ""
+        if isinstance(thumbs, list) and thumbs:
+            def _area(t):
+                try:
+                    return int(t.get("width") or 0) * int(t.get("height") or 0)
+                except Exception:
+                    return 0
+            best = max(thumbs, key=_area)
+            thumb = str(best.get("relative_path") or "")
+        self._send_json(200, {
+            "ok": True,
+            "file": fname,
+            "name": _job_display_name(fname),
+            "thumb": thumb,
+            "estimated_time": int(meta.get("estimated_time") or 0),
+            "filament_weight": round(float(meta.get("filament_weight_total") or 0), 1),
+            "layer_height": meta.get("layer_height") or 0,
+            "slicer": str(meta.get("slicer") or ""),
+        })
 
     def _handle_thumb(self, params):
         """Отдаёт превью модели из кэша RAM или из Moonraker.
@@ -3599,18 +3831,11 @@ class WebAppHandler(BaseHTTPRequestHandler):
             # Camera frames are private: never serve them unauthenticated.
             if not self._check_auth(qs):
                 self._send_json(403, {"error": "unauthorized"}); return
-            img = None
             # detect_environment() работает в фоновом потоке (_env_worker),
             # чтобы запрос кадра не ждал перебора URL камеры.
             # detect_environment() runs in the background (_env_worker) so a
             # frame request never waits for camera URL probing.
-            if CAM_SNAPSHOT_URL:
-                try:
-                    with urllib.request.urlopen(CAM_SNAPSHOT_URL, timeout=TIMEOUT_CAMERA) as r:
-                        cand = r.read()
-                        if len(cand) > 200: img = cand
-                except Exception as e:
-                    log.warning("WebApp cam err: %s", e); CAM_SNAPSHOT_URL = ""; last_cam_fail_ts = time.time()
+            img = _get_cam_frame()
             if img:
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")
@@ -3786,6 +4011,13 @@ def migrate_state(st):
     # key so the value is read from [advanced] spool_tracking.
     if settings.pop("spool_tracking", None) is not None:
         changed = True
+    # «Коралловый» переименован в «Розовый»: правим уже сохранённые катушки.
+    # "Coral" was renamed to "Pink": fix the spools that were already saved.
+    for sp in st.get("spools") or []:
+        for field in ("name", "group"):
+            if str(sp.get(field) or "").strip().lower() == "коралловый":
+                sp[field] = "Розовый"
+                changed = True
     if settings.get("currency") not in CURRENCY_SYMBOLS:
         settings["currency"] = DEFAULT_CURRENCY_BY_LANG.get(settings.get("language", "ru"), "RUB")
         changed = True
@@ -3823,6 +4055,7 @@ while True:
             handle_missed_job_end(last_fname)
             last_state = None
         if state == "printing" and last_state not in ("printing", "paused"):
+            pause_started_at = None
             if TIMELAPSE_DIR and os.path.isdir(TIMELAPSE_DIR):
                 print_start_files = set(f for f in os.listdir(TIMELAPSE_DIR) if f.endswith(".mp4"))
             meta = get_file_meta(fname); est = meta.get("estimated_time", 0) or 0
@@ -3870,12 +4103,24 @@ while True:
             # Предполётный аудит: молчит, если рисков нет.
             # Pre-flight audit: stays silent when there are no risks.
             preflight_and_notify(fname, meta, w)
+        elif state == "printing" and last_state == "paused":
+            # Возобновление после паузы: сообщаем и показываем, сколько длилась пауза.
+            # Print resumed after a pause: report it and the pause duration.
+            r_lines = [t("print_resumed"), t("file", esc(fname))]
+            if pause_started_at:
+                paused_sec = max(0, int(time.time() - pause_started_at))
+                r_lines.append(t("pause_lasted", format_dur(paused_sec)))
+            tg_send("\n".join(r_lines), MAIN_KB)
+            pause_started_at = None
         elif state == "paused" and last_state != "paused":
-            if "filament" in msg.lower() or "out of" in msg.lower():
+            pause_started_at = time.time()
+            kind, detail = get_pause_reason(st)
+            if kind == "filament":
                 p_msg = "%s\n%s" % (t("filament_out"), t("file", esc(fname)))
             else:
+                reason = pause_reason_text(kind, detail) or t("reason_none")
                 p_msg = "%s\n%s\n%s" % (t("print_paused"),
-                                         t("reason", esc(msg or t("reason_none"))),
+                                         t("reason", reason),
                                          t("file", esc(fname)))
             send_usb_photo(p_msg, MAIN_KB)
         elif state == "complete" and last_state != "complete":

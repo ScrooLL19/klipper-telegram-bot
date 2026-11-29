@@ -277,6 +277,10 @@
       width: 90%;
       max-width: 400px;
     }
+    .modal-box {
+      max-height: 88vh;
+      overflow-y: auto;
+    }
     .modal-box .title { margin-bottom: 14px; }
     .modal-box input, .modal-box select {
       width: 100%;
@@ -319,6 +323,14 @@
     .chart-box canvas {
       width: 100% !important;
       height: auto !important;
+      cursor: pointer;
+    }
+    .chart-info {
+      font-size: 12px;
+      color: #8b95a5;
+      text-align: center;
+      padding: 6px 8px 0;
+      min-height: 18px;
     }
     .stat-row {
       display: flex;
@@ -327,6 +339,8 @@
       border-bottom: 1px solid #2d3548;
       font-size: 14px;
     }
+    .archive-item { cursor: pointer; }
+    .archive-item:hover { background: rgba(74, 144, 226, .08); }
     .stat-row:last-child { border-bottom: none; }
     .stat-row .val { font-weight: 600; text-align: right; white-space: nowrap; }
     .stat-row .label { flex: 1; padding-right: 10px; }
@@ -352,6 +366,18 @@
       border-radius: 50%;
       margin-right: 6px;
     }
+    .search-row { margin: 8px 0; }
+    .search-input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 10px 12px;
+      background: #1a1f2e;
+      border: 1px solid #2d3548;
+      border-radius: 8px;
+      color: #e6ebf2;
+      font-size: 14px;
+    }
+    .search-input:focus { outline: none; border-color: #4a90e2; }
     .filter-row {
       display: flex;
       gap: 6px;
@@ -389,6 +415,34 @@
       margin-top: 8px;
       line-height: 1.4;
     }
+    /* Поля модалки катушки: подпись + выбор цвета + режим ввода.
+       Spool modal fields: label + colour picker + input mode. */
+    .field-label {
+      display: block;
+      font-size: 12px;
+      color: #8b95a5;
+      margin: 10px 0 4px;
+    }
+    .color-picker {
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .color-dot {
+      width: 100%;
+      aspect-ratio: 1;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      cursor: pointer;
+    }
+    .color-dot.active {
+      border-color: #fff;
+      box-shadow: 0 0 0 2px #4a90e2;
+    }
+    .seg-row { display: flex; gap: 6px; margin: 10px 0 2px; }
+    .seg-row .btn { flex: 1; }
+    .seg-row .btn.seg.active { background: #4a90e2; }
     .save-bar.dirty .btn { box-shadow: 0 0 0 2px #ffcd3c, 0 6px 18px rgba(0, 0, 0, .45); }
     /* Запас снизу, чтобы sticky-кнопка не перекрывала последнюю карточку.
        Bottom room so the sticky button never covers the last card. */
@@ -423,7 +477,7 @@
         <span data-i18n="cam_title">📷 Камера принтера</span>
         <div class="title-actions">
           <button class="btn btn-sm" data-i18n="light_btn">💡 Свет</button>
-          <button class="btn btn-sm" onclick="refreshCam()" data-i18n="reload_btn" title="Refresh">🔄</button>
+          <button class="btn btn-sm" onclick="refreshCam(true)" data-i18n="reload_btn" title="Refresh">🔄</button>
         </div>
       </div>
       <div class="cam-wrap">
@@ -477,13 +531,20 @@
     </div>
 
     <div class="card">
-      <div class="title" data-i18n="spool_inventory">🗄 Склад катушек</div>
+      <div class="title">
+        <span data-i18n="spool_inventory">🗄 Склад катушек</span>
+        <div class="title-actions">
+          <button class="btn btn-sm btn-primary" onclick="openSpoolModal()" data-i18n="spool_add">➕ Добавить</button>
+        </div>
+      </div>
+      <div class="search-row">
+        <input id="spool-search" class="search-input" type="search" data-i18n-ph="spool_search_ph" placeholder="Поиск: №, материал, цвет">
+      </div>
       <div class="filter-row">
         <button class="btn btn-sm" id="btn-sort-id" onclick="toggleSortId()">⇅ №</button>
         <button class="btn btn-sm" id="btn-sort-weight" onclick="toggleSortWeight()">⚖ Остаток</button>
       </div>
       <div id="spool-list"></div>
-      <button class="btn btn-primary" style="width:100%;margin-top:10px" onclick="openSpoolModal()" data-i18n="spool_add">➕ Добавить</button>
       <div class="hint" data-i18n="spools_config_hint">Учёт включается в config.ini → [advanced] spool_tracking</div>
     </div>
   </div>
@@ -504,6 +565,7 @@
     <div class="card">
       <div class="title" data-i18n="stats_daily">⏱ Печать по дням (последние 7 дн.)</div>
       <div class="chart-box"><canvas id="bar-chart" width="300" height="180"></canvas></div>
+      <div class="chart-info" id="chart-info"></div>
     </div>
     <div class="card">
       <div class="title" data-i18n="eff_title">⏱ Эффективность времени</div>
@@ -629,10 +691,10 @@
     </div>
   </div>
 
-  <!-- Модальное окно: Новая катушка -->
+  <!-- Модальное окно: катушка (создание и редактирование) -->
   <div id="sp-modal" class="modal">
     <div class="modal-box">
-      <div class="title"><span data-i18n="modal_new_spool">Новая катушка</span><span style="cursor:pointer;float:right" onclick="closeSpoolModal()">✖</span></div>
+      <div class="title"><span id="sp-modal-title" data-i18n="modal_new_spool">Новая катушка</span><span style="cursor:pointer;float:right" onclick="closeSpoolModal()">✖</span></div>
       <div class="mat-chips" id="mat-chips">
         <span class="chip active" data-mat="PLA">PLA</span>
         <span class="chip" data-mat="PETG">PETG</span>
@@ -642,14 +704,43 @@
         <span class="chip" data-mat="PA-CF">PA-CF</span>
         <span class="chip" data-mat="PC">PC</span>
       </div>
-      <input type="text" id="sp-name" placeholder="Название / цвет">
-      <input type="number" id="sp-weight" placeholder="Вес (г)">
-      <input type="number" id="sp-full-weight" placeholder="Полный вес катушки (г, по умолчанию 1000)">
-      <div style="font-size:12px;color:#8b95a5;margin-bottom:10px" data-i18n="empty_spool_tare">⚖️ Или взвесьте с пустой катушкой:</div>
-      <input type="number" id="sp-tare" placeholder="Вес пустой шпули (г)">
+      <label class="field-label" for="sp-name" data-i18n="spool_name_label">Название и цвет</label>
+      <input type="text" id="sp-name" data-i18n-ph="spool_name_ph" placeholder="Название / цвет">
+      <label class="field-label" id="sp-color-label" data-i18n="spool_color_label">Цвет катушки</label>
+      <div class="color-picker" id="sp-colors"></div>
+      <div class="seg-row">
+        <button type="button" class="btn btn-sm seg active" id="seg-net" onclick="setSpoolMode('net')" data-i18n="spool_mode_net">Ввести нетто</button>
+        <button type="button" class="btn btn-sm seg" id="seg-gross" onclick="setSpoolMode('gross')" data-i18n="spool_mode_gross">Взвесить на весах</button>
+      </div>
+      <div id="sp-net-fields">
+        <label class="field-label" for="sp-weight" data-i18n="spool_net_label">Сколько пластика осталось, г</label>
+        <input type="number" id="sp-weight" placeholder="1000">
+      </div>
+      <div id="sp-gross-fields" style="display:none">
+        <label class="field-label" for="sp-gross" data-i18n="spool_gross_label">Вес катушки на весах, г</label>
+        <input type="number" id="sp-gross" placeholder="1200">
+        <label class="field-label" for="sp-tare" data-i18n="spool_tare_label">Вес пустой шпули, г</label>
+        <input type="number" id="sp-tare" placeholder="200">
+      </div>
+      <label class="field-label" for="sp-full-weight" data-i18n="spool_full_label">Сколько пластика в новой катушке, г</label>
+      <input type="number" id="sp-full-weight" placeholder="1000">
       <div class="actions">
         <button class="btn" onclick="closeSpoolModal()" data-i18n="cancel">Отмена</button>
         <button class="btn btn-primary" onclick="saveSpool()" data-i18n="save">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: карточка модели из архива -->
+  <div id="model-modal" class="modal">
+    <div class="modal-box">
+      <div class="title"><span id="model-title"></span><span style="cursor:pointer;float:right" onclick="closeModelCard()">✖</span></div>
+      <div id="model-preview" style="display:none;text-align:center;margin-bottom:10px">
+        <img id="model-img" alt="" style="max-width:100%;border-radius:8px;background:#1a1f2e">
+      </div>
+      <div id="model-meta"></div>
+      <div class="actions">
+        <button class="btn" onclick="closeModelCard()" data-i18n="model_close">Закрыть</button>
       </div>
     </div>
   </div>
@@ -692,6 +783,9 @@
     // Spool sort: mode (id | weight) and direction, persisted in localStorage.
     let sortMode = localStorage.getItem('spool_sort_mode') === 'weight' ? 'weight' : 'id';
     let sortAsc = localStorage.getItem('spool_sort_dir') !== 'desc';
+    // Строка поиска по складу (не сохраняется: это разовый фильтр).
+    // Inventory search string (not persisted: a one-off filter).
+    let spoolQuery = '';
     // Настройки: есть несохранённые правки — опрос не перезаписывает форму.
     // Settings: unsaved edits exist — polling must not overwrite the form.
     let settingsDirty = false;
@@ -745,6 +839,10 @@
         "stats_summary": "📈 Сводка и затраты",
         "stats_materials": "🧵 Расход по типам пластика",
         "stats_daily": "⏱ Печать по дням (последние 7 дн.)",
+        "chart_hint": "Нажмите на столбец, чтобы увидеть детали дня",
+        "chart_day_info": "{0}: моделей {1} · {2} ч · {3} м · {4}",
+        "spool_search_ph": "Поиск: №, материал, цвет",
+        "spool_not_found": "Ничего не найдено",
         "maint_title": "🔩 Ресурс узлов и ТО",
         "maint_lube": "🛠 Прогон осей (смазка)",
         "axis_x": "↔️ Ось X",
@@ -775,6 +873,17 @@
         "save": "Сохранить",
         "empty_spool_tare": "⚖️ Или взвесьте с пустой катушкой:",
         "spool_name_ph": "Название / цвет",
+        "spool_name_label": "Название и цвет",
+        "spool_color_label": "Цвет катушки",
+        "spool_mode_net": "Ввести нетто",
+        "spool_mode_gross": "Взвесить на весах",
+        "spool_net_label": "Сколько пластика осталось, г",
+        "spool_gross_label": "Вес катушки на весах, г",
+        "spool_tare_label": "Вес пустой шпули, г",
+        "spool_full_label": "Сколько пластика в новой катушке, г",
+        "spool_bad_weight": "Укажите корректный вес",
+        "spool_error": "Не удалось сохранить катушку",
+        "spool_edit_title": "Редактирование #{0}",
         "spool_weight_ph": "Текущий вес (г)",
         "spool_full_weight_ph": "Полный вес катушки (г)",
         "spool_tare_ph": "Вес пустой шпули (г)",
@@ -851,6 +960,12 @@
         "eff_prep": "Подготовка",
         "archive_title": "🗂 Архив моделей",
         "archive_empty": "Пока нет завершённых печатей",
+        "model_close": "Закрыть",
+        "model_error": "Не удалось загрузить модель",
+        "model_est": "Оценка печати: {0}",
+        "model_weight": "Пластик: {0} г",
+        "model_layer": "Слой: {0} мм",
+        "model_slicer": "Слайсер: {0}",
         "archive_repeat": "×{0}",
         "archive_cost": "{0} г · {1}"
       },
@@ -886,6 +1001,10 @@
         "stats_summary": "📈 Summary & costs",
         "stats_materials": "🧵 Usage by material",
         "stats_daily": "⏱ Daily prints (last 7 days)",
+        "chart_hint": "Tap a bar to see the day details",
+        "chart_day_info": "{0}: {1} jobs · {2} h · {3} m · {4}",
+        "spool_search_ph": "Search: #, material, colour",
+        "spool_not_found": "Nothing found",
         "maint_title": "🔩 Consumables & maintenance",
         "maint_lube": "🛠 Axis lubrication run",
         "axis_x": "↔️ X axis",
@@ -916,6 +1035,17 @@
         "save": "Save",
         "empty_spool_tare": "⚖️ Or weigh with empty spool:",
         "spool_name_ph": "Name / color",
+        "spool_name_label": "Name and colour",
+        "spool_color_label": "Spool colour",
+        "spool_mode_net": "Enter net weight",
+        "spool_mode_gross": "Weigh on scales",
+        "spool_net_label": "Filament left, g",
+        "spool_gross_label": "Spool weight on scales, g",
+        "spool_tare_label": "Empty spool weight, g",
+        "spool_full_label": "Filament in a new spool, g",
+        "spool_bad_weight": "Enter a valid weight",
+        "spool_error": "Failed to save the spool",
+        "spool_edit_title": "Editing #{0}",
         "spool_weight_ph": "Current weight (g)",
         "spool_full_weight_ph": "Full spool weight (g)",
         "spool_tare_ph": "Empty spool weight (g)",
@@ -992,6 +1122,12 @@
         "eff_prep": "Preparation",
         "archive_title": "🗂 Model archive",
         "archive_empty": "No completed prints yet",
+        "model_close": "Close",
+        "model_error": "Could not load the model",
+        "model_est": "Estimated print: {0}",
+        "model_weight": "Filament: {0} g",
+        "model_layer": "Layer: {0} mm",
+        "model_slicer": "Slicer: {0}",
         "archive_repeat": "×{0}",
         "archive_cost": "{0} g · {1}"
       }
@@ -1016,6 +1152,12 @@
         const key = el.getAttribute('data-i18n');
         const val = t(key);
         if (val) el.textContent = val;
+      });
+      // Плейсхолдеры тоже переводятся (data-i18n-ph).
+      // Placeholders are localized as well (data-i18n-ph).
+      document.querySelectorAll('[data-i18n-ph]').forEach(el => {
+        const val = t(el.getAttribute('data-i18n-ph'));
+        if (val) el.setAttribute('placeholder', val);
       });
       document.documentElement.lang = currentLang;
       highlightLangButtons();
@@ -1237,16 +1379,34 @@
         pauseBtn.onclick = () => sendCmd('pause');
       }
       document.getElementById('btn-stop').onclick = () => sendCmd('cancel');
-      refreshCam();
       renderJob();
     }
 
-    function refreshCam() {
+    // Камера живёт на собственном таймере и не зависит от опроса состояния.
+    // The camera runs on its own timer, independent of the state poll.
+    let camBusy = false;
+    let camFailUntil = 0;
+    const CAM_INTERVAL_MS = 1000;
+    const CAM_RETRY_MS = 5000;
+
+    function camActive() {
+      // Не грузим кадры, когда вкладка скрыта или открыта другая вкладка.
+      // Do not fetch frames when the page is hidden or another tab is open.
+      if (document.hidden) return false;
+      const tab = document.getElementById('tab-printer');
+      return !!(tab && tab.classList.contains('active'));
+    }
+
+    function refreshCam(force) {
       const img = document.getElementById('cam-img');
+      if (!img || camBusy) return;
+      if (!force && !camActive()) return;
+      if (!force && Date.now() < camFailUntil) return;
       // Кадр забираем через fetch с заголовками авторизации, а не как
       // <img src=...?key=...>, чтобы ключ не попадал в URL.
       // Fetch the frame with auth headers instead of <img src=...?key=...>
       // so the key never appears in the URL.
+      camBusy = true;
       fetch('/api/cam.jpg?t=' + Date.now(), { headers: authHeaders() })
         .then(r => (r.ok ? r.blob() : Promise.reject(new Error('cam'))))
         .then(blob => {
@@ -1254,8 +1414,10 @@
           if (img.dataset.blobUrl) URL.revokeObjectURL(img.dataset.blobUrl);
           img.dataset.blobUrl = url;
           img.src = url;
+          camFailUntil = 0;
         })
-        .catch(() => {});
+        .catch(() => { camFailUntil = Date.now() + CAM_RETRY_MS; })
+        .then(() => { camBusy = false; });
     }
 
     function sendCmd(cmd) {
@@ -1340,12 +1502,20 @@
         }
       }
       const listDiv = document.getElementById('spool-list');
+      // Поиск по складу: номер, материал, цвет.
+      // Inventory search: id, material, colour.
+      const query = (spoolQuery || '').trim().toLowerCase();
+      const visible = query
+        ? spools.filter(s => (`#${s.id} ${s.mat || ''} ${s.name || ''} ${s.group || ''}`).toLowerCase().includes(query))
+        : spools;
       if (spools.length === 0) {
         listDiv.innerHTML = '<div class="empty-state">' + t('no_spools') + '</div>';
+      } else if (visible.length === 0) {
+        listDiv.innerHTML = '<div class="empty-state">' + t('spool_not_found') + '</div>';
       } else {
         // Сортировка: по номеру или по остатку, направление общее.
         // Sort by id or by remaining weight; the direction is shared.
-        let sortedSpools = [...spools];
+        let sortedSpools = [...visible];
         sortedSpools.sort((a, b) => {
           const av = sortMode === 'weight' ? (Number(a.rem_g) || 0) : (Number(a.id) || 0);
           const bv = sortMode === 'weight' ? (Number(b.rem_g) || 0) : (Number(b.id) || 0);
@@ -1375,40 +1545,149 @@
       }
     }
 
+    // Диалоги Telegram WebView надёжнее нативных confirm/alert.
+    // Telegram WebView dialogs are more reliable than native confirm/alert.
+    function notify(text) {
+      if (tg && tg.showAlert) tg.showAlert(text);
+      else window.alert(text);
+    }
+
+    function askConfirm(text) {
+      if (tg && tg.showConfirm) {
+        return new Promise(resolve => tg.showConfirm(text, resolve));
+      }
+      return Promise.resolve(window.confirm(text));
+    }
+
     function deltaSpool(id, delta) {
-      apiPost('/api/spool/delta', { id: id, delta: delta }).then(() => loadState());
+      apiPost('/api/spool/delta', { id: id, delta: delta }).then((res) => {
+        if (!res || res.ok === false) { notify(t('spool_error')); return; }
+        loadState(true);
+      });
     }
 
     function deleteSpool(id) {
-      if (confirm(t('confirm_delete'))) {
-        apiPost('/api/spool/delete', { id: id }).then(() => loadState());
-      }
+      askConfirm(t('confirm_delete')).then(ok => {
+        if (!ok) return;
+        apiPost('/api/spool/delete', { id: id }).then((res) => {
+          if (!res || res.ok === false) { notify(t('spool_error')); return; }
+          loadState(true);
+        }).catch(() => notify(t('spool_error')));
+      });
     }
 
     let editingSpoolId = null;
+    let selectedMat = 'PLA';
+    let selectedHex = '';
+    let hexManual = false;
+    let spoolMode = 'net';
+
+    // Палитра приходит с сервера (24 цвета CFS). Ручной выбор приоритетнее
+    // автоподбора по названию.
+    // The palette comes from the server (24 CFS colours). A manual pick wins
+    // over guessing by name.
+    function renderColorPicker() {
+      const box = document.getElementById('sp-colors');
+      if (!box) return;
+      const label = document.getElementById('sp-color-label');
+      const palette = (STATE && STATE.palette) || [];
+      if (!palette.length) {
+        // Палитры нет (нет данных) — прячем и подпись, и сетку.
+        // No palette (no data): hide both the label and the grid.
+        box.innerHTML = '';
+        box.style.display = 'none';
+        if (label) label.style.display = 'none';
+        return;
+      }
+      box.style.display = 'grid';
+      if (label) label.style.display = 'block';
+      box.innerHTML = palette.map(c => {
+        const hex = String(c.hex || '').replace('#', '').toLowerCase();
+        const active = hex && hex === selectedHex;
+        const name = currentLang === 'en' ? (c.name_en || c.name) : c.name;
+        return `<span class="color-dot${active ? ' active' : ''}" style="background:#${hex}" title="${name}" data-hex="${hex}"></span>`;
+      }).join('');
+    }
+
+    const COLOR_WORDS = [
+      ['сирен', 'Фиолетовый'], ['розов', 'Розовый'], ['pink', 'Розовый'],
+      ['коралл', 'Розовый'], ['coral', 'Розовый'],
+      ['красн', 'Красный'], ['red', 'Красный'],
+      ['оранж', 'Оранжевый'], ['orange', 'Оранжевый'],
+      ['желт', 'Желтый'], ['yellow', 'Желтый'],
+      ['салат', 'Салатовый'], ['lime', 'Салатовый'], ['glow', 'Салатовый'],
+      ['зелен', 'Зеленый'], ['green', 'Зеленый'],
+      ['бирюз', 'Бирюзовый'], ['turquoise', 'Бирюзовый'],
+      ['голуб', 'Голубой'],
+      ['фиолет', 'Фиолетовый'], ['purple', 'Фиолетовый'],
+      ['син', 'Синий'], ['blue', 'Синий'],
+      ['бел', 'Белый'], ['white', 'Белый'],
+      ['черн', 'Черный'], ['black', 'Черный'],
+      ['сер', 'Серый'], ['grey', 'Серый'], ['gray', 'Серый'],
+      ['коричн', 'Коричневый'], ['brown', 'Коричневый']
+    ];
+
+    function guessColorByName(text) {
+      const s = String(text || '').toLowerCase();
+      if (!s) return '';
+      const palette = (STATE && STATE.palette) || [];
+      for (const [word, group] of COLOR_WORDS) {
+        if (s.indexOf(word) < 0) continue;
+        const hit = palette.find(c => c.group === group || c.name === group);
+        if (hit) return String(hit.hex).replace('#', '').toLowerCase();
+      }
+      return '';
+    }
+
+    function setSpoolMode(mode) {
+      spoolMode = mode === 'gross' ? 'gross' : 'net';
+      const net = document.getElementById('sp-net-fields');
+      const gross = document.getElementById('sp-gross-fields');
+      const segNet = document.getElementById('seg-net');
+      const segGross = document.getElementById('seg-gross');
+      if (net) net.style.display = spoolMode === 'net' ? 'block' : 'none';
+      if (gross) gross.style.display = spoolMode === 'gross' ? 'block' : 'none';
+      if (segNet) segNet.classList.toggle('active', spoolMode === 'net');
+      if (segGross) segGross.classList.toggle('active', spoolMode === 'gross');
+    }
 
     function openSpoolModal() {
       editingSpoolId = null;
+      selectedMat = 'PLA';
+      selectedHex = '';
+      hexManual = false;
+      document.getElementById('sp-modal-title').textContent = t('modal_new_spool');
       document.getElementById('sp-name').value = '';
       document.getElementById('sp-weight').value = '';
+      document.getElementById('sp-gross').value = '';
       document.getElementById('sp-full-weight').value = DEFAULT_SPOOL_WEIGHT;
       document.getElementById('sp-tare').value = '';
       document.querySelectorAll('#mat-chips .chip').forEach(c => c.classList.remove('active'));
-      document.querySelector('#mat-chips .chip[data-mat="PLA"]').classList.add('active');
+      const pla = document.querySelector('#mat-chips .chip[data-mat="PLA"]');
+      if (pla) pla.classList.add('active');
+      setSpoolMode('net');
+      renderColorPicker();
       document.getElementById('sp-modal').classList.add('active');
     }
 
     function openEditSpool(id) {
-      const sp = STATE.spools.find(s => s.id === id);
+      const sp = (STATE.spools || []).find(s => s.id === id);
       if (!sp) return;
       editingSpoolId = id;
+      selectedMat = sp.mat || 'PLA';
+      selectedHex = String(sp.hex || '').replace('#', '').toLowerCase();
+      hexManual = !!selectedHex;
+      document.getElementById('sp-modal-title').textContent = tf('spool_edit_title', id);
       document.getElementById('sp-name').value = sp.name || '';
       document.getElementById('sp-weight').value = sp.rem_g || '';
+      document.getElementById('sp-gross').value = '';
       document.getElementById('sp-full-weight').value = getSpoolFullWeight(sp);
       document.getElementById('sp-tare').value = sp.tare || '';
       document.querySelectorAll('#mat-chips .chip').forEach(c => {
-        c.classList.toggle('active', c.getAttribute('data-mat') === sp.mat);
+        c.classList.toggle('active', c.getAttribute('data-mat') === selectedMat);
       });
+      setSpoolMode('net');
+      renderColorPicker();
       document.getElementById('sp-modal').classList.add('active');
     }
 
@@ -1417,7 +1696,6 @@
       document.getElementById('sp-modal').classList.remove('active');
     }
 
-    let selectedMat = 'PLA';
     document.getElementById('mat-chips').addEventListener('click', e => {
       if (e.target.classList.contains('chip')) {
         document.querySelectorAll('#mat-chips .chip').forEach(c => c.classList.remove('active'));
@@ -1426,18 +1704,54 @@
       }
     });
 
+    document.getElementById('sp-colors').addEventListener('click', e => {
+      const dot = e.target.closest ? e.target.closest('.color-dot') : null;
+      if (!dot) return;
+      selectedHex = dot.getAttribute('data-hex') || '';
+      hexManual = true;
+      renderColorPicker();
+    });
+
+    document.getElementById('sp-name').addEventListener('input', e => {
+      if (hexManual) return;
+      const guessed = guessColorByName(e.target.value);
+      if (guessed && guessed !== selectedHex) {
+        selectedHex = guessed;
+        renderColorPicker();
+      }
+    });
+
     function saveSpool() {
       const name = document.getElementById('sp-name').value.trim();
-      const weight = parseFloat(document.getElementById('sp-weight').value) || 1000;
       const fullWeight = parseFloat(document.getElementById('sp-full-weight').value) || DEFAULT_SPOOL_WEIGHT;
       const tare = parseFloat(document.getElementById('sp-tare').value) || 0;
-      const body = { mat: selectedMat, name: name, rem_g: weight, full_weight: fullWeight, tare: tare };
+      let net = null;
+      if (spoolMode === 'gross') {
+        const gross = parseFloat(document.getElementById('sp-gross').value);
+        if (isFinite(gross)) net = gross - tare;
+      } else {
+        const raw = parseFloat(document.getElementById('sp-weight').value);
+        if (isFinite(raw)) net = raw;
+      }
+      if (net === null || !isFinite(net) || net < 0) {
+        notify(t('spool_bad_weight'));
+        return;
+      }
+      const body = {
+        mat: selectedMat,
+        name: name,
+        rem_g: Math.round(net * 10) / 10,
+        full_weight: fullWeight,
+        tare: tare,
+        hex: selectedHex
+      };
       if (editingSpoolId) body.id = editingSpoolId;
-      apiPost('/api/spool/save', body).then(() => {
+      apiPost('/api/spool/save', body).then((res) => {
+        if (!res || res.ok === false) { notify(t('spool_error')); return; }
         closeSpoolModal();
-        loadState();
-        if (tg && tg.showAlert) tg.showAlert(t('spool_saved'));
-      });
+        loadState(true);
+        notify(t('spool_saved'));
+      }).catch(() => notify(t('spool_error')));
     }
 
     function renderStats() {
@@ -1454,7 +1768,7 @@
         <div class="stat-row"><span class="label">${t('stats_with_depr')}</span><span class="val">${money(s.full_rub)}</span></div>
       `;
       renderDonut(s.materials || {});
-      renderBarChart(s.days_labels || [], s.days_hours || []);
+      renderDayChart(s);
       renderEfficiency();
       renderArchive();
     }
@@ -1552,22 +1866,68 @@
     function renderArchive() {
       const box = document.getElementById('archive-list');
       if (!box) return;
-      const rows = STATE.archive || [];
+      const rows = (STATE && STATE.archive) || [];
       if (!rows.length) {
         box.innerHTML = `<div style="font-size:12px;color:#8b95a5">${t('archive_empty')}</div>`;
         return;
       }
-      box.innerHTML = rows.map(row => {
+      box.innerHTML = rows.map((row, idx) => {
         const ok = row.status === 'completed';
         const dateStr = new Date(row.ts * 1000).toLocaleDateString(undefined, { day: '2-digit', month: 'short' });
         const repeat = row.repeat > 1 ? ` <span style="color:#8b95a5">${tf('archive_repeat', row.repeat)}</span>` : '';
+        // Индекс вместо имени файла: обработчик берёт запись из STATE.archive,
+        // поэтому кавычки в имени модели не ломают разметку.
+        // The index is used instead of the file name, so quotes in the model
+        // name never break the markup.
+        const attrs = row.file ? ` data-archive-index="${idx}"` : '';
         return `
-          <div class="stat-row" style="align-items:flex-start">
+          <div class="stat-row archive-item"${attrs} style="align-items:flex-start">
             <span class="label" style="flex:1;min-width:0;word-break:break-word">${ok ? '✅' : '❌'} ${row.name}${repeat}</span>
             <span class="val" style="text-align:right;white-space:nowrap;font-size:12px">${dateStr}<br>${formatSeconds(row.duration)} · ${tf('archive_cost', row.grams, money(row.cost))}</span>
           </div>
         `;
       }).join('');
+    }
+
+    function openModelCard(file) {
+      if (!file) return;
+      const modal = document.getElementById('model-modal');
+      const title = document.getElementById('model-title');
+      const preview = document.getElementById('model-preview');
+      const img = document.getElementById('model-img');
+      const metaBox = document.getElementById('model-meta');
+      if (!modal) return;
+      title.textContent = file;
+      metaBox.innerHTML = '';
+      preview.style.display = 'none';
+      modal.classList.add('active');
+      apiGet('/api/model?file=' + encodeURIComponent(file)).then(res => {
+        if (!res || res.ok === false) { notify(t('model_error')); return; }
+        title.textContent = res.name || file;
+        const rows = [];
+        if (res.estimated_time) rows.push(tf('model_est', formatSeconds(res.estimated_time)));
+        if (res.filament_weight) rows.push(tf('model_weight', res.filament_weight));
+        if (res.layer_height) rows.push(tf('model_layer', res.layer_height));
+        if (res.slicer) rows.push(tf('model_slicer', res.slicer));
+        metaBox.innerHTML = rows.map(r =>
+          `<div class="stat-row"><span class="label">${r}</span></div>`).join('');
+        if (!res.thumb) return;
+        fetch('/api/thumb?path=' + encodeURIComponent(res.thumb), { headers: authHeaders() })
+          .then(r => (r.ok ? r.blob() : Promise.reject(new Error('thumb'))))
+          .then(blob => {
+            if (img.dataset.blobUrl) URL.revokeObjectURL(img.dataset.blobUrl);
+            const url = URL.createObjectURL(blob);
+            img.dataset.blobUrl = url;
+            img.src = url;
+            preview.style.display = '';
+          })
+          .catch(() => { preview.style.display = 'none'; });
+      }).catch(() => notify(t('model_error')));
+    }
+
+    function closeModelCard() {
+      const modal = document.getElementById('model-modal');
+      if (modal) modal.classList.remove('active');
     }
 
     function renderDonut(mats) {
@@ -1594,28 +1954,77 @@
       ).join('');
     }
 
-    function renderBarChart(labels, values) {
+    const chartState = { labels: [], hours: [], jobs: [], meters: [], cost: [], selected: -1, geom: null };
+
+    function renderBarChart(labels, values, extra) {
       const canvas = document.getElementById('bar-chart');
       const ctx = canvas.getContext('2d');
+      const ex = extra || {};
+      chartState.labels = labels.slice();
+      chartState.hours = values.slice();
+      chartState.jobs = (ex.days_jobs || []).slice();
+      chartState.meters = (ex.days_meters || []).slice();
+      chartState.cost = (ex.days_cost || []).slice();
+      if (chartState.selected >= labels.length) chartState.selected = -1;
       // Адаптивная ширина
       const container = canvas.parentElement;
       const width = container.clientWidth - 24;
       canvas.width = width;
       canvas.height = 180;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
+      chartState.geom = null;
       if (values.length === 0) return;
       const max = Math.max(...values, 1);
       const w = canvas.width / values.length;
       const h = canvas.height - 30;
+      chartState.geom = { w: w };
       values.forEach((v, i) => {
         const barH = (v / max) * h;
-        ctx.fillStyle = '#4a90e2';
+        // Выбранный день подсвечен, повторный тап снимает выделение.
+        // The selected day is highlighted; tapping again clears it.
+        ctx.fillStyle = i === chartState.selected ? '#6fb1ff' : '#4a90e2';
         ctx.fillRect(i * w + 4, h - barH, w - 8, barH);
         ctx.fillStyle = '#8b95a5';
         ctx.font = '10px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(labels[i] || '', i * w + w / 2, canvas.height - 10);
       });
+    }
+
+    function renderDayChart(stats) {
+      const s = stats || (STATE && STATE.stats) || {};
+      renderBarChart(s.days_labels || [], s.days_hours || [], s);
+      renderChartInfo();
+    }
+
+    function renderChartInfo() {
+      const el = document.getElementById('chart-info');
+      if (!el) return;
+      const i = chartState.selected;
+      if (i < 0 || !chartState.labels.length) {
+        el.textContent = t('chart_hint');
+        return;
+      }
+      el.textContent = tf('chart_day_info', chartState.labels[i],
+        chartState.jobs[i] || 0,
+        Number(chartState.hours[i] || 0).toFixed(1),
+        Number(chartState.meters[i] || 0).toFixed(1),
+        money(chartState.cost[i] || 0));
+    }
+
+    function onChartClick(e) {
+      const canvas = document.getElementById('bar-chart');
+      const g = chartState.geom;
+      if (!g || !chartState.labels.length) return;
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width) return;
+      const x = (e.clientX - rect.left) * (canvas.width / rect.width);
+      const i = Math.min(chartState.labels.length - 1, Math.max(0, Math.floor(x / g.w)));
+      chartState.selected = (chartState.selected === i) ? -1 : i;
+      renderBarChart(chartState.labels, chartState.hours, {
+        days_jobs: chartState.jobs, days_meters: chartState.meters, days_cost: chartState.cost
+      });
+      renderChartInfo();
     }
 
     function renderMaint() {
@@ -1870,8 +2279,9 @@
       document.querySelectorAll('.nav button').forEach(b => b.classList.remove('active'));
       if (btn) btn.classList.add('active');
       if (name === 'stats') {
-        setTimeout(() => renderBarChart(STATE.stats.days_labels || [], STATE.stats.days_hours || []), 100);
+        setTimeout(() => renderDayChart(), 100);
       }
+      if (name === 'printer') refreshCam();
     }
 
     // Свет — отдельный обработчик
@@ -1890,11 +2300,36 @@
     applyI18n();
     updateSortButtons();
     updateSaveBar();
+    const spoolSearch = document.getElementById('spool-search');
+    if (spoolSearch) {
+      spoolSearch.addEventListener('input', e => {
+        spoolQuery = e.target.value || '';
+        renderSpools();
+      });
+    }
     loadState();
     setInterval(loadState, 5000);
+    document.getElementById('bar-chart').addEventListener('click', onChartClick);
+    // Архив: клик по записи открывает карточку модели.
+    // Archive: clicking an entry opens the model card.
+    const archiveBox = document.getElementById('archive-list');
+    if (archiveBox) {
+      archiveBox.addEventListener('click', e => {
+        const el = e.target.closest('.archive-item');
+        if (!el || !el.dataset.archiveIndex) return;
+        const row = ((STATE && STATE.archive) || [])[Number(el.dataset.archiveIndex)];
+        if (row && row.file) openModelCard(row.file);
+      });
+    }
+    // Отдельный таймер камеры: 1 кадр/с, пауза при скрытой странице.
+    // Separate camera timer: 1 fps, paused while the page is hidden.
+    setInterval(refreshCam, CAM_INTERVAL_MS);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshCam();
+    });
     window.addEventListener('resize', () => {
       if (STATE && STATE.stats) {
-        renderBarChart(STATE.stats.days_labels || [], STATE.stats.days_hours || []);
+        renderDayChart();
       }
     });
   </script>
