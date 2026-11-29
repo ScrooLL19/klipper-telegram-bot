@@ -385,6 +385,17 @@
     /* Запас снизу, чтобы sticky-кнопка не перекрывала последнюю карточку.
        Bottom room so the sticky button never covers the last card. */
     #tab-settings { padding-bottom: 60px; }
+    /* Баннер «нет связи»: виден, когда сервер не отдаёт состояние.
+       "No connection" banner shown when the server returns no state. */
+    .offline-bar {
+      display: none;
+      background: #5a2b2b;
+      color: #ffd7d7;
+      font-size: 12px;
+      padding: 8px 16px;
+      border-bottom: 1px solid #7a3a3a;
+    }
+    .offline-bar.visible { display: block; }
     .empty-state {
       text-align: center;
       padding: 30px 10px;
@@ -395,6 +406,7 @@
 </head>
 <body>
   <div class="status-bar" id="status-bar"></div>
+  <div class="offline-bar" id="offline-bar" data-i18n="offline_hint">Нет связи с принтером — данные могут быть устаревшими</div>
 
   <!-- Вкладка: Принтер -->
   <div id="tab-printer" class="tab active">
@@ -447,16 +459,9 @@
   <!-- Вкладка: Катушки -->
   <div id="tab-spools" class="tab">
     <div class="card">
-      <div class="toggle-row">
-        <div>
-          <div class="title" style="margin:0" data-i18n="spools_title">🧵 Учёт склада катушек</div>
-          <div class="desc" data-i18n="spools_desc">Автоматически списывает пластик и следит за остатками</div>
-        </div>
-        <label class="switch">
-          <input type="checkbox" id="spool-toggle" checked onchange="setSpoolTracking(this.checked)">
-          <span class="slider"></span>
-        </label>
-      </div>
+      <div class="title" style="margin:0" data-i18n="spools_title">🧵 Учёт склада катушек</div>
+      <div class="desc" data-i18n="spools_desc">Автоматически списывает пластик и следит за остатками</div>
+      <div class="desc" style="margin-top:6px" data-i18n="spools_config_hint">Включается и выключается в config.ini → [advanced] spool_tracking</div>
     </div>
 
     <div class="card">
@@ -687,9 +692,21 @@
     // Настройки: есть несохранённые правки — опрос не перезаписывает форму.
     // Settings: unsaved edits exist — polling must not overwrite the form.
     let settingsDirty = false;
-    // Переключатель учёта катушек: запрос в полёте (защита от визуального отката).
-    // Spool tracking switch: request in flight (prevents a visual rollback).
-    let spoolTrackingPending = false;
+    // Валюта: панель хранит выбор локально, поэтому он не «откатывается»,
+    // даже если сервер временно недоступен. Сервер получает значение для чата.
+    // Currency: the panel keeps the choice locally so it never rolls back,
+    // even if the server is temporarily unavailable. The server gets it for chat.
+    const CURRENCY_KEY = 'printer_currency';
+    const CURRENCY_CODES = ['RUB', 'USD', 'EUR'];
+    let localCurrency = String(localStorage.getItem(CURRENCY_KEY) || '').toUpperCase();
+    if (CURRENCY_CODES.indexOf(localCurrency) < 0) localCurrency = '';
+
+    function currentCurrency() {
+      const code = localCurrency
+        || (STATE && STATE.settings && STATE.settings.currency)
+        || 'RUB';
+      return CURRENCY_CODES.indexOf(code) >= 0 ? code : 'RUB';
+    }
 
     // ==================== МУЛЬТИЯЗЫЧНОСТЬ ====================
     const I18N = {
@@ -716,6 +733,8 @@
         "spools_title": "🧵 Учёт склада катушек",
         "spools_toggle": "Вкл",
         "spools_desc": "Автоматически списывает пластик и следит за остатками",
+        "spools_config_hint": "Включается и выключается в config.ini → [advanced] spool_tracking",
+        "offline_hint": "Нет связи с принтером — данные могут быть устаревшими",
         "cfs_slots": "📦 Слоты CFS",
         "active_spool": "🧵 Активная катушка",
         "spool_inventory": "🗄 Склад катушек",
@@ -855,6 +874,8 @@
         "spools_title": "🧵 Spool tracking",
         "spools_toggle": "On",
         "spools_desc": "Automatically deducts filament and tracks remaining weight",
+        "spools_config_hint": "Enabled and disabled in config.ini → [advanced] spool_tracking",
+        "offline_hint": "No connection to the printer — the data may be stale",
         "cfs_slots": "📦 CFS slots",
         "active_spool": "🧵 Active spool",
         "spool_inventory": "🗄 Spool inventory",
@@ -1064,30 +1085,72 @@
       if (TG_INIT_DATA) h['X-Tg-Init-Data'] = TG_INIT_DATA;
       return h;
     }
+    // Любой не-2xx ответ возвращаем как {ok:false, status, error}: иначе
+    // ошибка сервера выглядела как успех (res.ok === undefined).
+    // Any non-2xx reply becomes {ok:false, status, error}; otherwise a server
+    // error looked like success (res.ok === undefined).
+    async function apiFetch(url, options) {
+      const r = await fetch(url, options);
+      let data = {};
+      try { data = await r.json(); } catch (e) { data = {}; }
+      if (!r.ok) {
+        console.warn('API error', url, r.status, data);
+        return Object.assign({}, data, { ok: false, status: r.status });
+      }
+      return data;
+    }
+
     function apiGet(url) {
-      return fetch(url, { headers: authHeaders() }).then(r => r.json());
+      return apiFetch(url, { headers: authHeaders() });
     }
     function apiPost(url, body) {
-      return fetch(url, {
+      return apiFetch(url, {
         method: 'POST',
         headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
         body: JSON.stringify(body || {})
-      }).then(r => r.json());
+      });
+    }
+
+    // Баннер «нет связи»: показываем при сбое загрузки состояния.
+    // "No connection" banner shown when loading the state fails.
+    function showOffline(on) {
+      const bar = document.getElementById('offline-bar');
+      if (bar) bar.classList.toggle('visible', !!on);
     }
 
     async function loadState(fresh = false) {
       try {
         // fresh=1 — пересобрать состояние на сервере, минуя кэш панели.
         // fresh=1 — rebuild the state on the server, bypassing the panel cache.
-        STATE = await apiGet('/api/state' + (fresh ? '?fresh=1' : ''));
+        const data = await apiGet('/api/state' + (fresh ? '?fresh=1' : ''));
+        if (!data || data.ok === false) {
+          showOffline(true);
+          if (!STATE) STATE = data || {};
+          return;
+        }
+        STATE = data;
+        showOffline(false);
         if (STATE.settings && STATE.settings.language) {
           currentLang = STATE.settings.language;
           localStorage.setItem('printer_lang', currentLang);
         }
+        // Первичная инициализация валюты: если в браузере ещё ничего нет,
+        // берём значение с сервера. Дальше локальный выбор приоритетнее.
+        // Initial currency setup: if the browser has no value yet, take it from
+        // the server. After that the local choice wins.
+        if (!localCurrency && STATE.settings && STATE.settings.currency) {
+          const code = String(STATE.settings.currency).toUpperCase();
+          if (CURRENCY_CODES.indexOf(code) >= 0) {
+            localCurrency = code;
+            localStorage.setItem(CURRENCY_KEY, code);
+          }
+        }
+        if (STATE.settings) STATE.settings.currency = currentCurrency();
         applyI18n();
         renderAll();
       } catch (e) {
         console.error('Load error:', e);
+        showOffline(true);
       }
     }
 
@@ -1607,7 +1670,7 @@
     // Суммы хранятся в валюте пользователя; символ — только оформление.
     // Amounts are kept in the user's currency; the symbol is formatting only.
     function money(v) {
-      const code = (STATE && STATE.settings && STATE.settings.currency) || 'RUB';
+      const code = currentCurrency();
       const sym = { RUB: '₽', USD: '$', EUR: '€' }[code] || '';
       const n = Math.round(Number(v) || 0);
       return code === 'RUB' ? `${n} ${sym}` : `${sym}${n}`;
@@ -1623,24 +1686,6 @@
         settingsDirty = true;
         updateSaveBar();
       }
-    }
-
-    // Переключатель учёта катушек сохраняется сразу, без общей кнопки.
-    // The spool tracking switch is saved immediately, without the global button.
-    function setSpoolTracking(on) {
-      spoolTrackingPending = true;
-      const revert = () => {
-        spoolTrackingPending = false;
-        const el = document.getElementById('spool-toggle');
-        if (el) el.checked = !on;
-        if (tg && tg.showAlert) tg.showAlert(t('settings_error'));
-      };
-      apiPost('/api/settings/save', { spool_tracking: on }).then((res) => {
-        spoolTrackingPending = false;
-        if (!res || res.ok === false) { revert(); return; }
-        if (STATE && STATE.settings) STATE.settings.spool_tracking = on;
-        loadState(true);
-      }).catch(revert);
     }
 
     function renderSettings() {
@@ -1663,7 +1708,7 @@
         document.getElementById('inp-tz').value = s.timezone_offset || '';
         document.getElementById('inp-digest').value = s.digest_hour || '';
         const curSel = document.getElementById('inp-currency');
-        if (curSel) curSel.value = s.currency || 'RUB';
+        if (curSel) curSel.value = currentCurrency();
         const prices = s.prices || {};
         const pricesDiv = document.getElementById('prices-list');
         pricesDiv.innerHTML = Object.entries(prices).map(([mat, price]) => `
@@ -1673,9 +1718,6 @@
           </div>
         `).join('');
       }
-      if (!spoolTrackingPending) {
-        document.getElementById('spool-toggle').checked = s.spool_tracking !== false;
-      }
       highlightLangButtons();
     }
 
@@ -1684,6 +1726,17 @@
       document.querySelectorAll('.price-inp').forEach(inp => {
         prices[inp.getAttribute('data-mat')] = parseFloat(inp.value) || 0;
       });
+      // Валюта применяется локально и сразу: суммы перерисовываются мгновенно,
+      // независимо от ответа сервера.
+      // The currency is applied locally and immediately: amounts re-render at
+      // once, regardless of the server reply.
+      const chosenCurrency = document.getElementById('inp-currency').value;
+      if (CURRENCY_CODES.indexOf(chosenCurrency) >= 0) {
+        localCurrency = chosenCurrency;
+        localStorage.setItem(CURRENCY_KEY, chosenCurrency);
+        if (STATE && STATE.settings) STATE.settings.currency = chosenCurrency;
+        renderAll();
+      }
       const body = {
         elec_price: parseFloat(document.getElementById('inp-elec').value),
         power_kw: parseFloat(document.getElementById('inp-power').value),
@@ -1696,8 +1749,7 @@
         cfs_humidity: parseInt(document.getElementById('inp-humidity').value),
         timezone_offset: parseInt(document.getElementById('inp-tz').value),
         digest_hour: parseInt(document.getElementById('inp-digest').value),
-        currency: document.getElementById('inp-currency').value,
-        spool_tracking: document.getElementById('spool-toggle').checked,
+        currency: chosenCurrency,
         prices_json: JSON.stringify(prices)
       };
       apiPost('/api/settings/save', body).then((res) => {
@@ -1710,21 +1762,22 @@
           // чтобы форма не расходилась с сервером.
           // Some fields may have been applied: reload the real state so the
           // form never disagrees with the server.
-          if (res && res.currency && STATE && STATE.settings) {
-            STATE.settings.currency = res.currency;
-            STATE.settings.currency_symbol = res.currency_symbol || '';
+          // Локальный выбор не откатываем: показываем его же.
+          // Never roll the local choice back: keep showing it.
+          if (STATE && STATE.settings) {
+            STATE.settings.currency = currentCurrency();
             renderAll();
           }
           const fields = (res && res.fields) ? ': ' + res.fields.join(', ') : '';
-          if (tg && tg.showAlert) tg.showAlert(t('settings_error') + fields);
+          const status = (res && res.status) ? ' [' + res.status + ']' : '';
+          if (tg && tg.showAlert) tg.showAlert(t('settings_error') + fields + status);
           loadState(true);
           return;
         }
-        // Применяем валюту сразу, не ожидая следующего опроса состояния.
-        // Apply the currency immediately instead of waiting for the next poll.
-        if (res && res.currency && STATE && STATE.settings) {
-          STATE.settings.currency = res.currency;
-          STATE.settings.currency_symbol = res.currency_symbol || '';
+        // Валюта уже применена локально; обновляем только остальные данные.
+        // The currency is already applied locally; refresh the rest.
+        if (STATE && STATE.settings) {
+          STATE.settings.currency = currentCurrency();
           renderAll();
         }
         if (tg && tg.showAlert) tg.showAlert(t('settings_saved'));

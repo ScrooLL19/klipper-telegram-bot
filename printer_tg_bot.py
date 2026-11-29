@@ -11,7 +11,7 @@ try:
 except ImportError:  # Windows: блокировка второго экземпляра недоступна / no flock on Windows
     fcntl = None
 
-VERSION = "1.7.4"
+VERSION = "1.7.5"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -655,6 +655,11 @@ CUSTOM_GCODES_DIR = ""
 CUSTOM_TIMELAPSE_DIR = ""
 USE_CLOUDFLARED = True
 WEBAPP_PORT = 8088
+# Учёт катушек управляется только через config.ini ([advanced] spool_tracking):
+# в панели переключателя нет — он не сохранялся и путал пользователя.
+# Spool tracking is controlled by config.ini only ([advanced] spool_tracking):
+# the panel switch was removed because it never persisted.
+SPOOL_TRACKING_DEFAULT = True
 GITHUB_RAW_BASE = "https://raw.githubusercontent.com/ScrooLL19/klipper-telegram-bot/main"
 GITHUB_MIRROR_BASE = "https://cdn.jsdelivr.net/gh/ScrooLL19/klipper-telegram-bot@main"
 MANIFEST_FILE = os.path.join(BASE_DIR, "manifest.json")
@@ -707,6 +712,7 @@ if os.path.exists(SECRETS_FILE) or os.path.exists(CONFIG_FILE):
     if config.has_option("costs", "depreciation_per_hour"): DEPRECIATION_PER_HOUR = config.getfloat("costs", "depreciation_per_hour")
     if config.has_option("advanced", "use_cloudflared"): USE_CLOUDFLARED = config.getboolean("advanced", "use_cloudflared")
     if config.has_option("advanced", "webapp_port"): WEBAPP_PORT = config.getint("advanced", "webapp_port")
+    if config.has_option("advanced", "spool_tracking"): SPOOL_TRACKING_DEFAULT = config.getboolean("advanced", "spool_tracking")
     if config.has_option("advanced", "github_raw_base"): GITHUB_RAW_BASE = config.get("advanced", "github_raw_base").rstrip("/")
 
 GCODES_DIR = ""
@@ -1193,7 +1199,7 @@ def cfg(key, st=None):
     if key in s:
         return s[key]
     defaults = {
-        "spool_tracking": True,
+        "spool_tracking": SPOOL_TRACKING_DEFAULT,
         "timezone_offset": TIMEZONE_OFFSET,
         "digest_hour": DIGEST_HOUR,
         "maint_hours": MAINT_INTERVAL_HOURS,
@@ -3304,8 +3310,8 @@ class WebAppHandler(BaseHTTPRequestHandler):
 
         def _apply(st):
             settings = st.get("settings") or {}
-            if "spool_tracking" in params:
-                settings["spool_tracking"] = _as_bool(params["spool_tracking"])
+            # Учёт катушек в панели не переключается: только config.ini.
+            # Spool tracking is not switched from the panel: config.ini only.
             if "currency" in params:
                 code = str(params["currency"] or "").strip().upper()
                 if code in CURRENCY_SYMBOLS:
@@ -3358,11 +3364,25 @@ class WebAppHandler(BaseHTTPRequestHandler):
         # so the cache is invalidated unconditionally.
         _invalidate_panel_cache()
         code = currency_code()
+        # Проверяем, что запись реально дошла до файла: иначе панель покажет
+        # «сохранено», а после перезапуска значение вернётся назад.
+        # Verify the write actually reached the file; otherwise the panel says
+        # "saved" while the value reverts after a restart.
+        saved = str(((load_state().get("settings") or {}).get("currency")) or "").upper()
+        wanted = str(params.get("currency") or "").strip().upper()
+        if wanted and saved != wanted:
+            log.error("settings/save: currency not persisted (wanted=%s saved=%s)", wanted, saved)
+            self._send_json(500, {"ok": False, "error": "state write failed",
+                                  "currency": code,
+                                  "currency_symbol": CURRENCY_SYMBOLS.get(code, "")})
+            return
         if bad:
+            log.warning("settings/save rejected fields: %s", ", ".join(bad))
             self._send_json(400, {"ok": False, "error": "bad values", "fields": bad,
                                   "currency": code,
                                   "currency_symbol": CURRENCY_SYMBOLS.get(code, "")})
         else:
+            log.info("settings/save ok (currency=%s)", code)
             self._send_json(200, {"ok": True, "currency": code,
                                   "currency_symbol": CURRENCY_SYMBOLS.get(code, "")})
 
@@ -3759,6 +3779,12 @@ def migrate_state(st):
     # Курс валюты больше не используется: суммы хранятся в валюте пользователя.
     # The exchange rate is gone: amounts are stored in the user's currency.
     if settings.pop("currency_rate", None) is not None:
+        changed = True
+    # Учёт катушек теперь задаётся в config.ini, а не в состоянии:
+    # ключ удаляем, чтобы значение бралось из [advanced] spool_tracking.
+    # Spool tracking now comes from config.ini, not from the state: drop the
+    # key so the value is read from [advanced] spool_tracking.
+    if settings.pop("spool_tracking", None) is not None:
         changed = True
     if settings.get("currency") not in CURRENCY_SYMBOLS:
         settings["currency"] = DEFAULT_CURRENCY_BY_LANG.get(settings.get("language", "ru"), "RUB")
