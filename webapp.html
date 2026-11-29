@@ -1079,7 +1079,8 @@
         "model_layer": "Слой: {0} мм",
         "model_slicer": "Слайсер: {0}",
         "archive_repeat": "×{0}",
-        "archive_cost": "{0} г · {1}"
+        "archive_cost": "{0} г · {1}",
+        "archive_current": "печатается"
       },
       en: {
         "tab_printer": "Printer",
@@ -1257,7 +1258,8 @@
         "model_layer": "Layer: {0} mm",
         "model_slicer": "Slicer: {0}",
         "archive_repeat": "×{0}",
-        "archive_cost": "{0} g · {1}"
+        "archive_cost": "{0} g · {1}",
+        "archive_current": "printing"
       }
     };
 
@@ -1641,7 +1643,7 @@
             <div class="slot-color" style="background:${s.hex}"></div>
             <div class="slot-info" style="flex:1">
               <div class="name">Slot ${s.slot} ${s.active ? '⭐' : ''}</div>
-              <div class="sub">${s.mat} · ${s.color_name}</div>
+              <div class="sub">${s.mat} · ${s.color_name}${s.cfs_note ? ` <span style="opacity:.6">(CFS: ${s.cfs_note})</span>` : ''}</div>
               <div class="progress-bar" style="margin:4px 0 0 0"><div class="progress-fill ${colorClass}" style="width:${pct}%"></div></div>
             </div>
             <div class="slot-info" style="text-align:right;min-width:70px">
@@ -2148,6 +2150,18 @@
       `;
     }
 
+    // Статусы архива: крест — только реальная отмена, сбой — предупреждение,
+    // текущая печать — часы. Ошибка Klipper не считается отменой.
+    // Archive statuses: the cross is a real cancel only, a failure is a warning,
+    // the current print is a clock. A Klipper error is not a cancel.
+    function archiveIcon(status) {
+      const st = String(status || '');
+      if (st === 'completed') return '✅';
+      if (st === 'cancelled') return '⛔';
+      if (st === 'printing' || st === 'paused') return '⏳';
+      return '⚠️';
+    }
+
     function renderArchive() {
       const box = document.getElementById('archive-list');
       if (!box) return;
@@ -2157,9 +2171,11 @@
         return;
       }
       box.innerHTML = rows.map((row, idx) => {
-        const ok = row.status === 'completed';
         const dateStr = new Date(row.ts * 1000).toLocaleDateString(undefined, { day: '2-digit', month: 'short' });
         const repeat = row.repeat > 1 ? ` <span style="color:#8b95a5">${tf('archive_repeat', row.repeat)}</span>` : '';
+        const currentTag = row.current
+          ? ` <span style="color:#8b95a5">${t('archive_current')}</span>`
+          : '';
         // Индекс вместо имени файла: обработчик берёт запись из STATE.archive,
         // поэтому кавычки в имени модели не ломают разметку.
         // The index is used instead of the file name, so quotes in the model
@@ -2167,7 +2183,7 @@
         const attrs = row.file ? ` data-archive-index="${idx}"` : '';
         return `
           <div class="stat-row archive-item"${attrs} style="align-items:flex-start">
-            <span class="label" style="flex:1;min-width:0;word-break:break-word">${ok ? '✅' : '❌'} ${row.name}${repeat}</span>
+            <span class="label" style="flex:1;min-width:0;word-break:break-word">${archiveIcon(row.status)} ${row.name}${repeat}${currentTag}</span>
             <span class="val" style="text-align:right;white-space:nowrap;font-size:12px">${dateStr}<br>${formatSeconds(row.duration)} · ${tf('archive_cost', row.grams, money(row.cost))}</span>
           </div>
         `;

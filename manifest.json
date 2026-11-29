@@ -1,14 +1,14 @@
 {
-  "version": "1.7.13",
+  "version": "1.7.14",
   "min_version": "1.0.0",
   "files": {
     "printer_tg_bot.py": {
-      "sha256": "c79e8e76c1b4aacd3715be9d108069ab4e1188772560f6b8c6259d0b6f838728",
-      "size": 209844
+      "sha256": "d33bc88bb421014723209d537e9b3e71c16cc2356068e5f7f2b1051f5ebd40c2",
+      "size": 212915
     },
     "webapp.html": {
-      "sha256": "35e9842b4b68ea26f81531d174d8a99d492cf3506c43de70a9aa49362aa3b9ec",
-      "size": 119285
+      "sha256": "d85b6404bf01637be77513b53f64ad98475f86826e47d903ed03b7a4994cb399",
+      "size": 120205
     }
   }
 }

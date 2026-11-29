@@ -388,6 +388,22 @@ def check_features():
         fail("settings improvements", ", ".join(b21))
     else:
         ok("settings: sections, autosave on change, update progress")
+    # 1.7.14: слот показывает уточнённую катушку, привязка живёт по spool_id,
+    # архив не оценивает расход и различает статусы.
+    # 1.7.14: the slot shows the assigned spool, the binding lives by spool_id,
+    # the archive never estimates usage and splits statuses.
+    b22 = []
+    if "cfs_note" not in py or "cfs_note" not in html:
+        b22.append("cfs_note")
+    if 'ov.get("hex") == hx' in py:
+        b22.append("override still tied to sensor hex")
+    if "calc_costs(meta, dur, used_mm, allow_estimate=False)" not in py:
+        b22.append("archive cost estimate")
+    b22 += [n for n in ("archiveIcon", "archive_current", "archive_rows") if n not in html and n not in py]
+    if b22:
+        fail("cfs/archive fixes", ", ".join(b22))
+    else:
+        ok("cfs shows assigned spool, archive statuses split")
 
 
 def check_line_endings():

@@ -11,7 +11,7 @@ try:
 except ImportError:  # Windows: блокировка второго экземпляра недоступна / no flock on Windows
     fcntl = None
 
-VERSION = "1.7.13"
+VERSION = "1.7.14"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -1526,10 +1526,15 @@ def resolve_slot_spool(st, letter, mat="PLA", hx="000000", auto_create=True):
     ov_map = st.get("slot_overrides") or {}
     ov = ov_map.get(letter)
     if ov:
-        if ov.get("hex") == hx and ov.get("mat") == mat:
-            sp = next((s for s in spools if s.get("id") == ov.get("id") and s.get("rem_g", 0) > 0), None)
-            if sp:
-                return sp
+        # Ручной выбор важнее показаний сенсора: CFS может врать для сторонних
+        # и перемотанных катушек. Привязка живёт по spool_id и снимается только
+        # когда катушка опустела/удалена или пользователь нажал «Авто».
+        # A manual choice wins over the sensor: CFS can be wrong for third-party
+        # or rewound spools. The binding lives by spool_id and is dropped only
+        # when the spool is empty/deleted or the user taps "Auto".
+        sp = next((s for s in spools if s.get("id") == ov.get("id") and s.get("rem_g", 0) > 0), None)
+        if sp:
+            return sp
         del ov_map[letter]
         st["slot_overrides"] = ov_map
     exact = hex_to_ru_name(hx)
@@ -2374,7 +2379,11 @@ def build_archive(history, limit=ARCHIVE_LIMIT):
         used_mm = job.get("filament_used") or 0
         try:
             grams = (used_mm / 1000.0) * density_for(meta, fname) if used_mm > 0 else 0.0
-            _, direct, _, _, _ = calc_costs(meta, dur, used_mm)
+            # Только фактический расход: иначе при 0 г в архив попадает
+            # стоимость всей модели из метаданных.
+            # Actual usage only: otherwise a 0 g job gets the whole-model cost
+            # from the metadata.
+            _, direct, _, _, _ = calc_costs(meta, dur, used_mm, allow_estimate=False)
         except Exception:
             grams, direct = 0.0, 0.0
         rows.append({
@@ -2776,9 +2785,23 @@ def _build_webapp_payload():
             if let in slots:
                 s_i = slots[let]
                 sp = resolve_slot_spool(st, let, s_i["mat"], s_i["hex"], auto_create=False)
+                sensor_hex, sensor_mat = s_i["hex"], s_i["mat"]
+                sensor_color = hex_to_ru_name(sensor_hex)
+                show_hex, show_mat, show_color = sensor_hex, sensor_mat, sensor_color
+                cfs_note = ""
+                if sp:
+                    # Показываем уточнённую катушку: её цвет, материал и остаток.
+                    # Show the assigned spool: its colour, material and remainder.
+                    show_hex = str(sp.get("hex") or sensor_hex).lstrip("#")
+                    show_mat = str(sp.get("mat") or sensor_mat)
+                    show_color = str(sp.get("name") or sp.get("group") or hex_to_ru_name(show_hex))
+                    if sensor_hex.lower() != show_hex.lower() or sensor_mat != show_mat:
+                        # Расхождение с сенсором оставляем подсказкой.
+                        # Keep the sensor mismatch as a hint.
+                        cfs_note = "%s %s" % (sensor_mat, sensor_color)
                 slots_out.append({
-                    "slot": let, "active": (let == active_let), "hex": "#" + s_i["hex"],
-                    "mat": s_i["mat"], "color_name": hex_to_ru_name(s_i["hex"]),
+                    "slot": let, "active": (let == active_let), "hex": "#" + show_hex,
+                    "mat": show_mat, "color_name": show_color, "cfs_note": cfs_note,
                     "spool_id": sp["id"] if sp else None,
                     "spool_title": sp_title(sp) if sp else t("not_assigned"),
                     "rem_g": sp["rem_g"] if sp else 0
@@ -2838,6 +2861,27 @@ def _build_webapp_payload():
         }
     print_ratio = round(print_dur_all * 100.0 / total_dur_all, 1) if total_dur_all > 0 else None
     prep_seconds = int(max(0.0, total_dur_all - print_dur_all))
+    # Текущая печать — первой строкой архива со своим значком; после завершения
+    # её заменит настоящая запись из истории Moonraker.
+    # The current print is the first archive row with its own icon; once done it
+    # is replaced by the real Moonraker history entry.
+    archive_rows = list(cs.get("archive") or [])
+    if state in ("printing", "paused") and fname:
+        cur_mm = float(ps.get("filament_used", 0) or 0)
+        try:
+            cur_g = (cur_mm / 1000.0) * density_for(meta, fname) if cur_mm > 0 else 0.0
+        except Exception:
+            cur_g = 0.0
+        cur_cost = 0
+        if job:
+            cur_cost = int(round((job.get("cost") or {}).get("spent", {}).get("total", 0) or 0))
+        archive_rows.insert(0, {
+            "name": _job_display_name(fname), "file": fname,
+            "status": "printing" if state == "printing" else "paused",
+            "ts": int(time.time()), "duration": int(print_dur_all),
+            "grams": round(cur_g, 1), "cost": cur_cost,
+            "repeat": 1, "current": True,
+        })
     mats_m = st.get("materials_meters") or {}
     if mats_m:
         fil_rub = 0.0
@@ -2896,7 +2940,7 @@ def _build_webapp_payload():
         },
         "job": job,
         "maintenance_forecast": build_maintenance_forecast(st, cs),
-        "archive": cs.get("archive") or [],
+        "archive": archive_rows,
         "efficiency": {"print_ratio": print_ratio, "prep_seconds": prep_seconds},
         "printer": {
             "state": state, "filename": fname,
