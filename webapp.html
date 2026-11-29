@@ -81,9 +81,22 @@
       font-size: 14px;
       cursor: pointer;
       transition: background 0.2s;
+      /* Минимальная высота под палец: не меньше 44 px. */
+      /* Touch target: never below 44 px. */
+      min-height: 44px;
     }
     .btn:active { background: #4a5268; }
-    .btn-sm { padding: 6px 10px; font-size: 12px; }
+    .btn-sm { padding: 4px 10px; font-size: 12px; min-height: 44px; }
+    .slot-badge {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 1px 6px;
+      border-radius: 6px;
+      background: rgba(74, 144, 226, .25);
+      color: #9cc4ff;
+      font-size: 11px;
+      font-weight: 600;
+    }
     .btn-primary { background: #4a90e2; }
     .btn-primary:active { background: #3a7bd5; }
     .btn-danger { background: #e25555; }
@@ -118,12 +131,42 @@
       overflow: hidden;
       background: #000;
       aspect-ratio: 4/3;
+      /* Явная ширина важнее aspect-ratio: при max-height кадр не сужается. */
+      /* Explicit width wins over aspect-ratio: max-height does not shrink it. */
+      width: 100%;
       margin-bottom: 10px;
+      /* Камера не должна вытеснять карточку печати за пределы экрана. */
+      /* The camera must not push the print card off-screen. */
+      max-height: 45vh;
     }
     .cam-wrap img {
       width: 100%;
       height: 100%;
       object-fit: cover;
+    }
+    /* Полноэкранный режим камеры: тап по кадру возвращает обратно. */
+    /* Fullscreen camera mode: tapping the frame goes back. */
+    .cam-wrap.cam-full {
+      position: fixed;
+      inset: 0;
+      z-index: 950;
+      margin: 0;
+      border-radius: 0;
+      aspect-ratio: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .cam-wrap.cam-full img { object-fit: contain; }
+    .cam-wrap.cam-full { max-height: none; }
+    .cam-wrap.cam-full::after {
+      content: "✕";
+      position: absolute;
+      top: 10px;
+      right: 16px;
+      font-size: 26px;
+      color: #fff;
+      opacity: .75;
     }
     .cam-controls {
       position: absolute;
@@ -407,6 +450,15 @@
       margin-top: 4px;
     }
     .save-bar .btn { width: 100%; box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
+    /* Заголовок раздела внутри длинной вкладки настроек. */
+    /* Section heading inside the long settings tab. */
+    .section-title {
+      margin: 16px 2px 6px;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: .06em;
+      color: #8b95a5;
+    }
     /* Мелкая поясняющая строка внутри карточки.
        Small explanatory line inside a card. */
     .hint {
@@ -495,13 +547,17 @@
       <div class="title">
         <span data-i18n="cam_title">📷 Камера принтера</span>
         <div class="title-actions">
-          <button class="btn btn-sm" data-i18n="light_btn">💡 Свет</button>
+          <button class="btn btn-sm" id="btn-light" data-i18n="light_btn">💡 Свет</button>
+          <button class="btn btn-sm" id="btn-cam-full" title="Fullscreen">⛶</button>
           <button class="btn btn-sm" onclick="refreshCam(true)" data-i18n="reload_btn" title="Refresh">🔄</button>
         </div>
       </div>
-      <div class="cam-wrap">
+      <div class="cam-wrap" id="cam-wrap">
         <img id="cam-img" src="" alt="">
       </div>
+    </div>
+    <div class="card">
+      <div class="title" data-i18n="print_progress_title">🖨 Печать и температуры</div>
       <div class="grid">
         <div class="temp-box">
           <div class="label" data-i18n="nozzle_label">🌡 Сопло</div>
@@ -539,12 +595,12 @@
 
   <!-- Вкладка: Катушки -->
   <div id="tab-spools" class="tab">
-    <div class="card">
+    <div class="card" id="cfs-card">
       <div class="title" data-i18n="cfs_slots">📦 Слоты CFS</div>
       <div id="cfs-slots"></div>
     </div>
 
-    <div class="card">
+    <div class="card" id="active-spool-card">
       <div class="title" data-i18n="active_spool">🧵 Активная катушка</div>
       <div id="active-spool"></div>
     </div>
@@ -575,6 +631,11 @@
       <div id="stats-summary"></div>
     </div>
     <div class="card">
+      <div class="title" data-i18n="stats_daily">⏱ Печать по дням (последние 7 дн.)</div>
+      <div class="chart-box"><canvas id="bar-chart" width="300" height="180"></canvas></div>
+      <div class="chart-info" id="chart-info"></div>
+    </div>
+    <div class="card">
       <div class="title" data-i18n="stats_materials">🧵 Расход по типам пластика</div>
       <div class="donut-wrap">
         <canvas id="donut-chart" width="120" height="120"></canvas>
@@ -582,12 +643,7 @@
       </div>
     </div>
     <div class="card">
-      <div class="title" data-i18n="stats_daily">⏱ Печать по дням (последние 7 дн.)</div>
-      <div class="chart-box"><canvas id="bar-chart" width="300" height="180"></canvas></div>
-      <div class="chart-info" id="chart-info"></div>
-    </div>
-    <div class="card">
-      <div class="title" data-i18n="eff_title">⏱ Эффективность времени</div>
+      <div class="title" data-i18n="eff_title">⏱ Эффективность текущей печати</div>
       <div id="eff-list"></div>
     </div>
     <div class="card">
@@ -614,6 +670,7 @@
 
   <!-- Вкладка: Настройки -->
   <div id="tab-settings" class="tab">
+    <div class="section-title" data-i18n="settings_sec_app">Приложение</div>
     <div class="card">
       <div class="title">
         <span data-i18n="lang_title">🌐 Язык / Language</span>
@@ -633,8 +690,10 @@
       <button class="btn btn-primary" style="width:100%" onclick="checkUpdate()" data-i18n="update_check">🔄 Проверить</button>
       <button class="btn" style="width:100%;margin-top:8px;display:none" id="btn-install" onclick="installUpdate()" data-i18n="update_install">⬇️ Установить</button>
       <div id="update-status" style="font-size:12px;color:#8b95a5;margin-top:8px;display:none"></div>
+      <div class="progress-bar" id="update-bar" style="display:none"><div class="progress-fill" id="update-bar-fill" style="width:0%"></div></div>
     </div>
 
+    <div class="section-title" data-i18n="settings_sec_cost">Стоимость печати</div>
     <div class="card">
       <div class="title" data-i18n="tariffs_title">💰 Тарифы и амортизация</div>
       <div class="input-row">
@@ -669,6 +728,7 @@
       <div id="prices-list"></div>
     </div>
 
+    <div class="section-title" data-i18n="settings_sec_maint">Обслуживание и уведомления</div>
     <div class="card">
       <div class="title" data-i18n="maint_limits">🔩 Лимиты ТО и уведомления</div>
       <div class="input-row">
@@ -850,6 +910,7 @@
         "tab_maint": "ТО",
         "tab_settings": "Настройки",
         "cam_title": "📷 Камера принтера",
+        "print_progress_title": "🖨 Печать и температуры",
         "light_btn": "💡 Свет",
         "reload_btn": "🔄 Обновить",
         "update_progress": "Обновление: %s",
@@ -863,6 +924,7 @@
         "loading": "⏳ Загрузка...",
         "pause_btn": "⏸ Пауза",
         "stop_btn": "⏹ Стоп",
+        "confirm_stop": "Нажмите ещё раз",
         "spools_title": "🧵 Учёт склада катушек",
         "spools_toggle": "Вкл",
         "spools_desc": "Автоматически списывает пластик и следит за остатками",
@@ -879,6 +941,7 @@
         "chart_day_info": "{0}: моделей {1} · {2} ч · {3} м · {4}",
         "spool_search_ph": "Поиск: №, материал, цвет",
         "spool_not_found": "Ничего не найдено",
+        "slot_word": "Слот",
         "maint_title": "🔩 Ресурс узлов и ТО",
         "maint_lube": "🛠 Прогон осей (смазка)",
         "axis_x": "↔️ Ось X",
@@ -889,6 +952,9 @@
         "update_check": "🔄 Проверить",
         "update_install": "⬇️ Установить",
         "lang_title": "🌐 Язык / Language",
+        "settings_sec_app": "Приложение",
+        "settings_sec_cost": "Стоимость печати",
+        "settings_sec_maint": "Обслуживание и уведомления",
         "tariffs_title": "💰 Тарифы и амортизация",
         "tariffs_elec": "Свет (за кВт·ч)",
         "tariffs_power": "Мощность (кВт)",
@@ -964,6 +1030,7 @@
         "stats_filament": "🧵 Расход филамента",
         "stats_jobs": "🔢 Всего печатей",
         "stats_reliability": "✅ Надёжность",
+        "stats_waste": "🗑 Брак",
         "stats_material_cost": "💰 Стоимость пластика и электроэнергии",
         "stats_with_depr": "💰 Затраты с учётом амортизации",
         "stats_longest": "🏆 Самая долгая печать",
@@ -978,6 +1045,7 @@
         "unit_min": "мин",
         "unit_m": "м",
         "unit_g": "г",
+        "unit_spool": "кат.",
         "job_title": "🧾 Текущая печать",
         "job_cost": "Потрачено: {0} из {1}",
         "job_plan": "План: {0}",
@@ -996,7 +1064,10 @@
         "maint_forecast_na": "Недостаточно данных для прогноза",
         "maint_left_of": "осталось {0} из {1} {2}",
         "maint_used": "израсходовано {0} {1}",
-        "eff_title": "⏱ Эффективность времени",
+        "eff_title": "⏱ Эффективность текущей печати",
+        "eff_scope": "По текущей печати",
+        "eff_none": "Нет активной печати",
+        "eff_na": "Недостаточно данных",
         "eff_print": "Чистая печать",
         "eff_prep": "Подготовка",
         "archive_title": "🗂 Архив моделей",
@@ -1017,6 +1088,7 @@
         "tab_maint": "Maint.",
         "tab_settings": "Settings",
         "cam_title": "📷 Printer camera",
+        "print_progress_title": "🖨 Print & temperatures",
         "light_btn": "💡 Light",
         "reload_btn": "🔄 Refresh",
         "update_progress": "Updating: %s",
@@ -1030,6 +1102,7 @@
         "loading": "⏳ Loading...",
         "pause_btn": "⏸ Pause",
         "stop_btn": "⏹ Stop",
+        "confirm_stop": "Tap again",
         "spools_title": "🧵 Spool tracking",
         "spools_toggle": "On",
         "spools_desc": "Automatically deducts filament and tracks remaining weight",
@@ -1046,6 +1119,7 @@
         "chart_day_info": "{0}: {1} jobs · {2} h · {3} m · {4}",
         "spool_search_ph": "Search: #, material, colour",
         "spool_not_found": "Nothing found",
+        "slot_word": "Slot",
         "maint_title": "🔩 Consumables & maintenance",
         "maint_lube": "🛠 Axis lubrication run",
         "axis_x": "↔️ X axis",
@@ -1056,6 +1130,9 @@
         "update_check": "🔄 Check",
         "update_install": "⬇️ Install",
         "lang_title": "🌐 Language",
+        "settings_sec_app": "Application",
+        "settings_sec_cost": "Print cost",
+        "settings_sec_maint": "Maintenance & notifications",
         "tariffs_title": "💰 Tariffs & depreciation",
         "tariffs_elec": "Electricity (per kWh)",
         "tariffs_power": "Power (kW)",
@@ -1131,6 +1208,7 @@
         "stats_filament": "🧵 Filament used",
         "stats_jobs": "🔢 Total prints",
         "stats_reliability": "✅ Reliability",
+        "stats_waste": "🗑 Waste",
         "stats_material_cost": "💰 Filament & electricity cost",
         "stats_with_depr": "💰 Costs with depreciation",
         "stats_longest": "🏆 Longest print",
@@ -1145,6 +1223,7 @@
         "unit_min": "min",
         "unit_m": "m",
         "unit_g": "g",
+        "unit_spool": "spools",
         "job_title": "🧾 Current print",
         "job_cost": "Spent: {0} of {1}",
         "job_plan": "Plan: {0}",
@@ -1163,7 +1242,10 @@
         "maint_forecast_na": "Not enough data for a forecast",
         "maint_left_of": "{0} of {1} {2} left",
         "maint_used": "{0} {1} used",
-        "eff_title": "⏱ Time efficiency",
+        "eff_title": "⏱ Current print efficiency",
+        "eff_scope": "For the current print",
+        "eff_none": "No active print",
+        "eff_na": "Not enough data",
         "eff_print": "Pure printing",
         "eff_prep": "Preparation",
         "archive_title": "🗂 Model archive",
@@ -1424,7 +1506,29 @@
         pauseBtn.textContent = t('pause_btn');
         pauseBtn.onclick = () => sendCmd('pause');
       }
-      document.getElementById('btn-stop').onclick = () => sendCmd('cancel');
+      // Свет: реальное состояние приходит в payload, поэтому кнопка не «мигает».
+      // Light: the real state comes from the payload, so the button does not flicker.
+      applyLightState(!!p.light_on);
+      const stopBtn = document.getElementById('btn-stop');
+      stopBtn.onclick = () => {
+        // Двухшаговое подтверждение в самой кнопке: случайный тап не остановит печать.
+        // Two-step confirmation in the button: an accidental tap cannot stop the print.
+        if (stopBtn.dataset.confirm !== '1') {
+          stopBtn.dataset.confirm = '1';
+          stopBtn.dataset.label = stopBtn.textContent;
+          stopBtn.textContent = t('confirm_stop');
+          setTimeout(() => {
+            if (stopBtn.dataset.confirm === '1') {
+              stopBtn.dataset.confirm = '';
+              stopBtn.textContent = t('stop_btn');
+            }
+          }, 4000);
+          return;
+        }
+        stopBtn.dataset.confirm = '';
+        stopBtn.textContent = t('stop_btn');
+        sendCmd('cancel');
+      };
       renderJob();
     }
 
@@ -1470,14 +1574,25 @@
       apiPost('/api/printer/cmd', { cmd: cmd }).then(() => loadState());
     }
 
+    function applyLightState(on) {
+      const btn = document.getElementById('btn-light');
+      if (!btn) return;
+      btn.style.background = on ? 'rgba(255, 205, 60, .25)' : '';
+      btn.style.borderColor = on ? '#ffcd3c' : '';
+    }
+
     function toggleLight() {
-      const btn = document.querySelector('[data-i18n="light_btn"]');
       apiPost('/api/light/toggle', {}).then(r => {
-        if (!btn) return;
-        const on = !!(r && r.light_on);
-        btn.style.background = on ? 'rgba(255, 205, 60, .25)' : '';
-        btn.style.borderColor = on ? '#ffcd3c' : '';
+        applyLightState(!!(r && r.light_on));
       }).catch(() => {});
+    }
+
+    // Полноэкранная камера: тап по кадру или повторное нажатие возвращает назад.
+    // Fullscreen camera: tapping the frame or the button again goes back.
+    function toggleCamFull() {
+      const wrap = document.getElementById('cam-wrap');
+      if (!wrap) return;
+      wrap.classList.toggle('cam-full');
     }
 
     function moveAxis(axis) {
@@ -1504,6 +1619,18 @@
       const slots = STATE.slots || [];
       const spools = STATE.spools || [];
       const singleId = STATE.single_spool_id;
+      const cfsCard = document.getElementById('cfs-card');
+      const activeCard = document.getElementById('active-spool-card');
+      // Без CFS карточка слотов не нужна; при CFS активная катушка уже видна
+      // в списке слотов со звездой, поэтому отдельный блок скрыт.
+      // Without CFS the slot card is pointless; with CFS the active spool is
+      // already shown in the slot list, so the separate block is hidden.
+      if (cfsCard) cfsCard.style.display = STATE.has_cfs ? '' : 'none';
+      if (activeCard) activeCard.style.display = STATE.has_cfs ? 'none' : '';
+      // Обратная карта «катушка → слот» для бейджа на карточке склада.
+      // Reverse map "spool → slot" for the badge on inventory cards.
+      const slotBySpool = {};
+      slots.forEach(s => { if (s.spool_id) slotBySpool[s.spool_id] = s.slot; });
       const cfsDiv = document.getElementById('cfs-slots');
       if (STATE.has_cfs && slots.length > 0) {
         cfsDiv.innerHTML = slots.map(s => {
@@ -1573,12 +1700,16 @@
           const pct = s.rem_g > 0 ? Math.min(100, (s.rem_g / fullW) * 100) : 0;
           const colorClass = getSpoolProgressColor(pct);
           const hex = s.hex || '#808080';
+          const slotLetter = slotBySpool[s.id];
+          const slotBadge = slotLetter
+            ? `<span class="slot-badge">${t('slot_word')} ${slotLetter}</span>`
+            : '';
           return `
           <div class="spool-item">
             <div class="spool-header">
               <div class="slot-color" style="background:${hex};flex-shrink:0"></div>
               <div class="name">#${s.id} ${s.mat} ${s.name}</div>
-              <div class="weight">${s.rem_g} ${t('g_left')} / ${fullW} ${t('g_full')}</div>
+              <div class="weight">${s.rem_g} ${t('g_left')} / ${fullW} ${t('g_full')}${slotBadge}</div>
             </div>
             <div class="progress-bar"><div class="progress-fill ${colorClass}" style="width:${pct}%"></div></div>
             <div class="spool-actions" style="margin-top:8px">
@@ -1901,11 +2032,18 @@
       const sumDiv = document.getElementById('stats-summary');
       const longestPrint = s.longest_print || 0;
       const longestStr = longestPrint > 0 ? formatDuration(longestPrint) : '—';
+      const waste = Number(s.waste_g) || 0;
+      // Брак показываем отдельной строкой и только когда он есть.
+      // Waste is shown as a separate row and only when it is non-zero.
+      const wasteRow = waste > 0
+        ? `<div class="stat-row"><span class="label">${t('stats_waste')}</span><span class="val">${waste} ${t('unit_g')} · ${money(s.waste_rub)}</span></div>`
+        : '';
       sumDiv.innerHTML = `
-        <div class="stat-row"><span class="label">${t('stats_hours')}</span><span class="val">${s.hours} ч</span></div>
-        <div class="stat-row"><span class="label">${t('stats_filament')}</span><span class="val">${s.meters} м (~${s.spools_cnt} кат.)</span></div>
+        <div class="stat-row"><span class="label">${t('stats_hours')}</span><span class="val">${s.hours} ${t('unit_h')}</span></div>
+        <div class="stat-row"><span class="label">${t('stats_filament')}</span><span class="val">${s.meters} ${t('unit_m')} (~${s.spools_cnt} ${t('unit_spool')})</span></div>
         <div class="stat-row"><span class="label">${t('stats_jobs')}</span><span class="val">${s.jobs} (${s.reliability}%)</span></div>
         <div class="stat-row"><span class="label">${t('stats_longest')}</span><span class="val">${longestStr}</span></div>
+        ${wasteRow}
         <div class="stat-row"><span class="label">${t('stats_material_cost')}</span><span class="val">${money(s.direct_rub)} (⚡ ~${money(s.elec_rub)})</span></div>
         <div class="stat-row"><span class="label">${t('stats_with_depr')}</span><span class="val">${money(s.full_rub)}</span></div>
       `;
@@ -1995,11 +2133,16 @@
       const box = document.getElementById('eff-list');
       if (!box) return;
       const p = STATE.printer || {};
+      const job = STATE.job || {};
+      // Эффективность относится к текущей печати, а не ко всей истории.
+      // Efficiency refers to the current print, not to the whole history.
+      const scope = job.active ? t('eff_scope') : t('eff_none');
+      const scopeRow = `<div style="font-size:12px;color:#8b95a5;margin-bottom:6px">${scope}</div>`;
       if (p.print_ratio === null || p.print_ratio === undefined) {
-        box.innerHTML = `<div style="font-size:12px;color:#8b95a5">${t('maint_forecast_na')}</div>`;
+        box.innerHTML = scopeRow + `<div style="font-size:12px;color:#8b95a5">${t('eff_na')}</div>`;
         return;
       }
-      box.innerHTML = `
+      box.innerHTML = scopeRow + `
         <div class="stat-row"><span class="label">${t('eff_print')}</span><span class="val">${Number(p.print_ratio).toFixed(1)}%</span></div>
         <div class="stat-row"><span class="label">${t('eff_prep')}</span><span class="val">${formatSeconds(p.prep_seconds)}</span></div>
       `;
@@ -2072,17 +2215,22 @@
       if (modal) modal.classList.remove('active');
     }
 
+    // Последние данные доната: нужны для перерисовки при изменении ширины.
+    // Last donut data: required to repaint when the width changes.
+    const donutState = { mats: {} };
+
     function renderDonut(mats) {
+      donutState.mats = mats || {};
       const canvas = document.getElementById('donut-chart');
       const ctx = canvas.getContext('2d');
       const legend = document.getElementById('donut-legend');
-      const entries = Object.entries(mats).sort((a, b) => b[1] - a[1]);
+      const entries = Object.entries(donutState.mats).sort((a, b) => b[1] - a[1]);
       const total = entries.reduce((s, e) => s + e[1], 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       const colors = ['#4a90e2', '#e25555', '#50c878', '#f5a623', '#9b59b6', '#1abc9c', '#e67e22', '#34495e'];
       let start = -Math.PI / 2;
       entries.forEach(([mat, val], i) => {
-        const angle = (val / total) * Math.PI * 2;
+        const angle = total > 0 ? (val / total) * Math.PI * 2 : 0;
         ctx.beginPath();
         ctx.moveTo(60, 60);
         ctx.arc(60, 60, 50, start, start + angle);
@@ -2091,9 +2239,10 @@
         ctx.fill();
         start += angle;
       });
-      legend.innerHTML = entries.map(([mat, val], i) =>
-        `<div><span class="dot" style="background:${colors[i % colors.length]}"></span>${mat}: ${val.toFixed(1)} м</div>`
-      ).join('');
+      legend.innerHTML = entries.map(([mat, val], i) => {
+        const pct = total > 0 ? (val / total * 100) : 0;
+        return `<div><span class="dot" style="background:${colors[i % colors.length]}"></span>${mat}: ${val.toFixed(1)} ${t('unit_m')} · ${pct.toFixed(0)}%</div>`;
+      }).join('');
     }
 
     const chartState = { labels: [], hours: [], jobs: [], meters: [], cost: [], selected: -1, geom: null };
@@ -2167,6 +2316,34 @@
         days_jobs: chartState.jobs, days_meters: chartState.meters, days_cost: chartState.cost
       });
       renderChartInfo();
+    }
+
+    // Перерисовка графиков при изменении ширины контейнера (поворот экрана,
+    // смена вкладки, появление/исчезновение полосы прокрутки).
+    // Repaint charts when the container width changes (rotation, tab switch).
+    function setupChartResize() {
+      if (typeof ResizeObserver === 'undefined') return;
+      const bar = document.getElementById('bar-chart');
+      const barBox = bar && bar.parentElement;
+      if (barBox) {
+        let lastW = 0;
+        new ResizeObserver(entries => {
+          const w = Math.round(entries[0].contentRect.width);
+          if (!w || w === lastW) return;
+          lastW = w;
+          renderDayChart();
+        }).observe(barBox);
+      }
+      const donutBox = document.querySelector('.donut-wrap');
+      if (donutBox) {
+        let lastW = 0;
+        new ResizeObserver(entries => {
+          const w = Math.round(entries[0].contentRect.width);
+          if (!w || w === lastW) return;
+          lastW = w;
+          renderDonut(donutState.mats);
+        }).observe(donutBox);
+      }
     }
 
     function renderMaint() {
@@ -2345,6 +2522,26 @@
       });
     }
 
+    // Этапы обновления и их доля на полосе прогресса.
+    // Update stages and their share of the progress bar.
+    const UPDATE_STAGE_PCT = {
+      download: 20, verify: 45, backup: 60, apply: 80, restart: 95, failed: 100
+    };
+
+    function setUpdateProgress(stage) {
+      const bar = document.getElementById('update-bar');
+      const fill = document.getElementById('update-bar-fill');
+      if (!bar || !fill) return;
+      if (stage === null) {
+        bar.style.display = 'none';
+        fill.style.width = '0%';
+        return;
+      }
+      bar.style.display = 'block';
+      fill.style.width = (UPDATE_STAGE_PCT[stage] || 10) + '%';
+      fill.style.background = stage === 'failed' ? '#e25555' : '#4a90e2';
+    }
+
     function checkUpdate() {
       const status = document.getElementById('update-status');
       if (status) {
@@ -2376,6 +2573,7 @@
         status.style.display = 'block';
         status.textContent = t('update_started');
       }
+      setUpdateProgress('download');
       apiPost('/api/update/apply', {}).then(r => {
         if (r && r.ok === false) throw new Error(r.error || 'error');
         setTimeout(() => pollUpdateStatus(1), 1500);
@@ -2391,12 +2589,14 @@
       apiGet('/api/update/status').then(r => {
         if (r && r.running) {
           if (status) status.textContent = t('update_progress').replace('%s', r.stage || '');
+          setUpdateProgress(r.stage || 'download');
           setTimeout(() => pollUpdateStatus(attempt + 1), 2000);
           return;
         }
         if (r && r.stage === 'failed') {
           if (btn) btn.disabled = false;
           if (status) status.textContent = t('update_failed');
+          setUpdateProgress('failed');
           return;
         }
         if (attempt <= 2) {
@@ -2404,6 +2604,7 @@
           return;
         }
         if (status) status.textContent = t('update_done_short').replace('%s', (r && r.current_version) || '');
+        setUpdateProgress(null);
       }).catch(() => {
         // Бот перезапускается: соединение пропало — это ожидаемо.
         if (status) status.textContent = t('update_restarting');
@@ -2423,7 +2624,15 @@
     }
 
     // Свет — отдельный обработчик
-    document.querySelector('[data-i18n="light_btn"]').addEventListener('click', toggleLight);
+    document.getElementById('btn-light').addEventListener('click', toggleLight);
+    // Полноэкранная камера: кнопка и тап по кадру.
+    document.getElementById('btn-cam-full').addEventListener('click', toggleCamFull);
+    const camWrapEl = document.getElementById('cam-wrap');
+    if (camWrapEl) {
+      camWrapEl.addEventListener('click', () => {
+        if (camWrapEl.classList.contains('cam-full')) camWrapEl.classList.remove('cam-full');
+      });
+    }
 
     // Любая правка в настройках помечает форму «грязной»: опрос состояния
     // перестаёт перезаписывать поля, пока пользователь не сохранит или не уйдёт.
@@ -2431,7 +2640,14 @@
     // the fields until the user saves.
     document.querySelectorAll('#tab-settings input, #tab-settings select').forEach(el => {
       el.addEventListener('input', markSettingsDirty);
-      el.addEventListener('change', markSettingsDirty);
+      // Уход из поля сразу сохраняет настройки; кнопка остаётся для явного
+      // сохранения. Успешное сохранение не показывает тост.
+      // Leaving a field saves the settings at once; the button remains for an
+      // explicit save. A successful save shows no toast.
+      el.addEventListener('change', () => {
+        markSettingsDirty();
+        saveSettings();
+      });
     });
 
     // Инициализация
@@ -2472,6 +2688,7 @@
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) refreshCam();
     });
+    setupChartResize();
     window.addEventListener('resize', () => {
       if (STATE && STATE.stats) {
         renderDayChart();

@@ -344,6 +344,50 @@ def check_features():
         ok("cancel is not counted as waste (error only)")
     else:
         fail("cancel vs waste", "record_waste must run only for state/status == error")
+    # 1.7.11: статистика — брак в сводке, проценты доната, порядок и ResizeObserver.
+    # 1.7.11: stats — waste row, donut %, card order and ResizeObserver.
+    b20 = [n for n in ("stats_waste", "donutState", "setupChartResize",
+                       "ResizeObserver", "eff_scope", "eff_none") if n not in html]
+    if b20:
+        fail("stats improvements", ", ".join(b20))
+    elif html.index('id="bar-chart"') > html.index('id="donut-chart"'):
+        fail("stats order", "daily chart should come before the material donut")
+    else:
+        ok("stats: waste row, donut %, order, resize observer")
+    # 1.7.12: карточка печати отделена от камеры, есть полный экран,
+    # подтверждение «Стоп» и состояние света в снимке.
+    # 1.7.12: the print card is split from the camera, fullscreen, stop confirm
+    # and the light state in the payload.
+    b18 = [n for n in ("print_progress_title", "btn-cam-full", "toggleCamFull",
+                       "confirm_stop", "applyLightState") if n not in html]
+    if '"light_on": bool(st.get("light_on", False))' not in py:
+        b18.append('payload light_on')
+    if b18:
+        fail("printer card split / fullscreen / stop confirm", ", ".join(b18))
+    else:
+        ok("printer: split cards, fullscreen, stop confirm, light state")
+    # 1.7.13: склад — без дубля активной катушки, CFS скрывается,
+    # бейдж слота и тач-цели не меньше 44 px.
+    # 1.7.13: inventory — no duplicate active spool, CFS hidden,
+    # slot badge and 44 px touch targets.
+    b19 = [n for n in ("cfs-card", "active-spool-card", "slot-badge", "slotBySpool")
+           if n not in html]
+    if "min-height: 44px" not in html:
+        b19.append("44px touch targets")
+    if b19:
+        fail("inventory polish", ", ".join(b19))
+    else:
+        ok("inventory: no duplicate, CFS hidden, slot badge, 44px targets")
+    # 1.7.13: настройки — разделы, автосохранение по change, полоса прогресса.
+    # 1.7.13: settings — sections, autosave on change, update progress bar.
+    b21 = [n for n in ("section-title", "settings_sec_app", "update-bar",
+                       "setUpdateProgress", "UPDATE_STAGE_PCT") if n not in html]
+    if "el.addEventListener('change', () => {" not in html:
+        b21.append("autosave on change")
+    if b21:
+        fail("settings improvements", ", ".join(b21))
+    else:
+        ok("settings: sections, autosave on change, update progress")
 
 
 def check_line_endings():

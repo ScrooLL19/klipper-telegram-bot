@@ -11,7 +11,7 @@ try:
 except ImportError:  # Windows: блокировка второго экземпляра недоступна / no flock on Windows
     fcntl = None
 
-VERSION = "1.7.10"
+VERSION = "1.7.13"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -2719,7 +2719,8 @@ def _minimal_webapp_payload():
         "archive": [], "efficiency": {"print_ratio": None, "prep_seconds": 0},
         "printer": {"state": "unknown", "filename": "", "progress": 0,
                     "duration": 0, "total_duration": 0,
-                    "prep_seconds": 0, "print_ratio": None},
+                    "prep_seconds": 0, "print_ratio": None,
+                    "light_on": False},
         "consumables": {}, "stats": {}, "payload_error": True,
     }
 
@@ -2908,7 +2909,10 @@ def _build_webapp_payload():
             "nozzle_t": round(ext.get("temperature", 0) or 0, 1),
             "nozzle_target": round(ext.get("target", 0) or 0),
             "bed_t": round(bed.get("temperature", 0) or 0, 1),
-            "bed_target": round(bed.get("target", 0) or 0)
+            "bed_target": round(bed.get("target", 0) or 0),
+            # Состояние света в снимке: кнопка не «мигает» между опросами.
+            # Light state in the snapshot: the button does not flicker between polls.
+            "light_on": bool(st.get("light_on", False))
         },
         "consumables": {
             "maint_left_h": round(maint_left, 1), "maint_max_h": maint_max,
