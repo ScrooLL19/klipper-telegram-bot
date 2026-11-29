@@ -1031,6 +1031,8 @@
         "stats_jobs": "🔢 Всего печатей",
         "stats_reliability": "✅ Надёжность",
         "stats_waste": "🗑 Брак",
+        "waste_undo": "↩️ Отменить последний брак",
+        "waste_undo_empty": "Нечего отменять",
         "stats_material_cost": "💰 Стоимость пластика и электроэнергии",
         "stats_with_depr": "💰 Затраты с учётом амортизации",
         "stats_longest": "🏆 Самая долгая печать",
@@ -1210,6 +1212,8 @@
         "stats_jobs": "🔢 Total prints",
         "stats_reliability": "✅ Reliability",
         "stats_waste": "🗑 Waste",
+        "waste_undo": "↩️ Undo last waste",
+        "waste_undo_empty": "Nothing to undo",
         "stats_material_cost": "💰 Filament & electricity cost",
         "stats_with_depr": "💰 Costs with depreciation",
         "stats_longest": "🏆 Longest print",
@@ -1950,6 +1954,9 @@
       editingSpoolId = id;
       selectedMat = sp.mat || 'PLA';
       selectedHex = String(sp.hex || '').replace('#', '').toLowerCase();
+      // Старые катушки могли сохраниться без hex — подставляем цвет по названию.
+      // Older spools may have no hex — derive the colour from the name.
+      if (!selectedHex) selectedHex = guessColorByName(sp.name || '');
       hexManual = !!selectedHex;
       document.getElementById('sp-modal-title').textContent = tf('spool_edit_title', id);
       document.getElementById('sp-name').value = sp.name || '';
@@ -2040,12 +2047,18 @@
       const wasteRow = waste > 0
         ? `<div class="stat-row"><span class="label">${t('stats_waste')}</span><span class="val">${waste} ${t('unit_g')} · ${money(s.waste_rub)}</span></div>`
         : '';
+      // Точечная отмена: только последняя запись журнала, без глобального сброса.
+      // Point undo: the last log entry only, never a global reset.
+      const undoRow = (waste > 0 && s.waste_last)
+        ? `<button class="btn btn-sm" style="margin-top:8px" onclick="undoWaste(this)" data-i18n="waste_undo">↩️ Отменить последний брак</button>`
+        : '';
       sumDiv.innerHTML = `
         <div class="stat-row"><span class="label">${t('stats_hours')}</span><span class="val">${s.hours} ${t('unit_h')}</span></div>
         <div class="stat-row"><span class="label">${t('stats_filament')}</span><span class="val">${s.meters} ${t('unit_m')} (~${s.spools_cnt} ${t('unit_spool')})</span></div>
         <div class="stat-row"><span class="label">${t('stats_jobs')}</span><span class="val">${s.jobs} (${s.reliability}%)</span></div>
         <div class="stat-row"><span class="label">${t('stats_longest')}</span><span class="val">${longestStr}</span></div>
         ${wasteRow}
+        ${undoRow}
         <div class="stat-row"><span class="label">${t('stats_material_cost')}</span><span class="val">${money(s.direct_rub)} (⚡ ~${money(s.elec_rub)})</span></div>
         <div class="stat-row"><span class="label">${t('stats_with_depr')}</span><span class="val">${money(s.full_rub)}</span></div>
       `;
@@ -2053,6 +2066,29 @@
       renderDayChart(s);
       renderEfficiency();
       renderArchive();
+    }
+
+    function undoWaste(btn) {
+      // Двухшаговое подтверждение в самой кнопке, без модальных окон.
+      // Two-step confirmation in the button itself, no modal dialogs.
+      if (btn && btn.dataset.confirm !== '1') {
+        btn.dataset.confirm = '1';
+        btn.dataset.label = btn.textContent;
+        btn.textContent = t('confirm_short');
+        setTimeout(() => {
+          if (btn.dataset.confirm === '1') {
+            btn.dataset.confirm = '';
+            btn.textContent = btn.dataset.label || t('waste_undo');
+          }
+        }, 4000);
+        return;
+      }
+      apiPost('/api/waste/undo', {}).then(res => {
+        if (!res || res.ok === false) {
+          notify(t('waste_undo_empty'));
+        }
+        loadState(true);
+      }).catch(() => notify(t('settings_error')));
     }
 
     function formatDuration(hours) {

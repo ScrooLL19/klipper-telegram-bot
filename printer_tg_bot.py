@@ -11,7 +11,7 @@ try:
 except ImportError:  # Windows: блокировка второго экземпляра недоступна / no flock on Windows
     fcntl = None
 
-VERSION = "1.7.14"
+VERSION = "1.7.15"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -1434,6 +1434,17 @@ def normalize_color_group(text_or_hex):
             return base
     return text_or_hex.strip().capitalize()
 
+def hex_from_color_name(text):
+    """RRGGBB по названию цвета из палитры; пустая строка, если цвет неизвестен.
+    RRGGBB for a palette colour name; an empty string when the colour is unknown."""
+    grp = normalize_color_group(text)
+    if not grp:
+        return ""
+    for (r, g, b), exact_name, group_name in COLOR_PALETTE:
+        if group_name == grp or exact_name == grp:
+            return "%02x%02x%02x" % (r, g, b)
+    return ""
+
 def sp_title(sp):
     nm = str(sp.get("name") or "").strip()
     if nm: nm = nm[:1].upper() + nm[1:]
@@ -1707,9 +1718,9 @@ def record_material_usage(meta, used_mm, fname="", allow_estimate=True):
 
     mutate_state(_apply)
 
-def record_waste(weight_g, direct_rub):
-    """Учитывает потери на брак атомарно.
-    Records failed-print waste in one transaction."""
+def record_waste(weight_g, direct_rub, fname=""):
+    """Учитывает потери на брак атомарно и пишет запись в журнал.
+    Records failed-print waste in one transaction and appends a log entry."""
     if weight_g <= 0.5 and direct_rub <= 0.5: return
 
     def _apply(st):
@@ -1717,6 +1728,14 @@ def record_waste(weight_g, direct_rub):
         st["waste_rub"] = round(st.get("waste_rub", 0.0) + direct_rub, 1)
         st["week_waste_g"] = round(st.get("week_waste_g", 0.0) + weight_g, 1)
         st["week_waste_rub"] = round(st.get("week_waste_rub", 0.0) + direct_rub, 1)
+        # Журнал нужен для точечной отмены последней записи.
+        # The log allows undoing the last entry only.
+        rows = st.get("waste_log")
+        if not isinstance(rows, list):
+            rows = []
+        rows.append({"ts": int(time.time()), "file": str(fname or ""),
+                     "g": round(weight_g, 1), "rub": round(direct_rub, 1)})
+        st["waste_log"] = rows[-50:]
 
     mutate_state(_apply)
 
@@ -1937,7 +1956,7 @@ def handle_missed_job_end(old_fname):
         # Брак фиксируем только при реальной ошибке: отмена браком не считается.
         # Waste is recorded only for a real error; a cancel is not waste.
         if status == "error":
-            record_waste(w, direct)
+            record_waste(w, direct, old_fname)
         spool_notes = deduct_spool_weight(old_fname, meta, w)
         update_counters(0)
         lines = [t("missed_end", esc(status or t("unknown"))),
@@ -2294,6 +2313,11 @@ def _handle_update(item):
             if new_name:
                 sp["name"] = new_name[:1].upper() + new_name[1:]
                 sp["group"] = normalize_color_group(sp["name"])
+                # Название цвета задаёт и hex, иначе кружок остаётся прежним.
+                # The colour name also drives the hex, otherwise the dot stays stale.
+                auto_hex = hex_from_color_name(sp["name"])
+                if auto_hex:
+                    sp["hex"] = auto_hex
             updated.update(sp)
             return True
 
@@ -2313,13 +2337,14 @@ def _handle_update(item):
                 raw_name = " ".join(parts).strip()
                 cname = raw_name[:1].upper() + raw_name[1:] if raw_name else t("unknown")
                 grp = normalize_color_group(cname)
+                chex = hex_from_color_name(cname)
                 created = {}
 
                 def _apply(st):
                     spools = st.get("spools") or []
                     new_id = max([s.get("id", 0) for s in spools], default=0) + 1
                     new_sp = {"id": new_id, "mat": mat, "name": cname, "group": grp,
-                              "hex": "", "rem_g": grams}
+                              "hex": chex, "rem_g": grams}
                     spools.append(new_sp)
                     st["spools"] = spools
                     created.update(new_sp)
@@ -2981,6 +3006,7 @@ def _build_webapp_payload():
             "fil_rub": round(fil_rub), "elec_rub": round(elec),
             "direct_rub": round(direct), "full_rub": round(direct + depr),
             "waste_g": round(st.get("waste_g", 0)), "waste_rub": round(st.get("waste_rub", 0)),
+            "waste_last": (st.get("waste_log") or [None])[-1],
             "materials": mats_m,
             "days_labels": days_labels, "days_hours": days_hours,
             "days_jobs": days_jobs, "days_meters": days_meters, "days_cost": days_cost
@@ -3579,6 +3605,8 @@ class WebAppHandler(BaseHTTPRequestHandler):
                 self._handle_spool_delete(params)
             elif path == "/api/slot/assign":
                 self._handle_slot_assign(params)
+            elif path == "/api/waste/undo":
+                self._handle_waste_undo()
             elif path == "/api/reset":
                 do_reset(str(params.get("target") or ""))
                 self._send_json(200, {"ok": True})
@@ -3626,6 +3654,32 @@ class WebAppHandler(BaseHTTPRequestHandler):
             log.exception("API Error on %s: %s", path, e)
             # Внутренние детали не отдаём клиенту / do not leak internals to the client
             self._send_json(500, {"error": "internal error"})
+
+    def _handle_waste_undo(self):
+        """Отменяет последнюю запись брака (точечно, без глобального сброса).
+        Undoes the last waste entry only, never a global reset."""
+        removed = {}
+
+        def _apply(st):
+            rows = st.get("waste_log")
+            if not isinstance(rows, list) or not rows:
+                return False
+            last = rows.pop()
+            st["waste_log"] = rows
+            g = float(last.get("g", 0) or 0)
+            rub = float(last.get("rub", 0) or 0)
+            for key in ("waste_g", "week_waste_g"):
+                st[key] = round(max(0.0, float(st.get(key, 0) or 0) - g), 1)
+            for key in ("waste_rub", "week_waste_rub"):
+                st[key] = round(max(0.0, float(st.get(key, 0) or 0) - rub), 1)
+            removed.update(last)
+            return True
+
+        if not mutate_state(_apply):
+            self._send_json(200, {"ok": False, "error": "empty"})
+            return
+        _invalidate_panel_cache()
+        self._send_json(200, {"ok": True, "removed": removed})
 
     def _handle_spool_delta(self, params):
         sid = _as_int(params.get("id"))
@@ -3769,6 +3823,12 @@ class WebAppHandler(BaseHTTPRequestHandler):
                 sp["rem_g"] = round(grams, 1)
                 if raw_hex:
                     sp["hex"] = raw_hex
+                else:
+                    # Цвет не выбран в палитре — берём его из названия.
+                    # No palette colour given — derive it from the name.
+                    auto_hex = hex_from_color_name(name or sp.get("name") or "")
+                    if auto_hex:
+                        sp["hex"] = auto_hex
                 sp["group"] = normalize_color_group(raw_hex or sp.get("name") or "")
                 if full_w is not None:
                     sp["full_weight"] = round(full_w, 1)
@@ -3785,7 +3845,7 @@ class WebAppHandler(BaseHTTPRequestHandler):
                 return None
             new_id = max([int(sp.get("id") or 0) for sp in spools] or [0]) + 1
             sp = {"id": new_id, "mat": mat, "name": name or t("new_spool"),
-                  "hex": raw_hex or "", "rem_g": round(grams, 1)}
+                  "hex": raw_hex or hex_from_color_name(name), "rem_g": round(grams, 1)}
             sp["group"] = normalize_color_group(raw_hex or sp["name"])
             if full_w is not None:
                 sp["full_weight"] = round(full_w, 1)
@@ -4196,6 +4256,16 @@ def migrate_state(st):
             # Previously a missing weight became 0 and the spool disappeared from the list.
             sp["rem_g"] = DEFAULT_SPOOL_WEIGHT
             changed = True
+        # Пустой или противоречащий названию цвет восстанавливаем из палитры:
+        # старые катушки, добавленные ботом, сохранялись без hex.
+        # Restore an empty or mismatching colour from the palette: spools added
+        # through the bot were saved without a hex value.
+        name_hex = hex_from_color_name(sp.get("name") or "")
+        cur_hex = str(sp.get("hex") or "").strip().lower().lstrip("#")
+        if name_hex and cur_hex != name_hex:
+            if not cur_hex or normalize_color_group(sp.get("name")) != normalize_color_group(cur_hex):
+                sp["hex"] = name_hex
+                changed = True
     settings = st.get("settings")
     if not isinstance(settings, dict):
         settings = {}
@@ -4348,7 +4418,7 @@ while True:
             # Waste only on a real printer error. A cancel is not waste:
             # filament is deducted from the spool, but no loss is recorded.
             if state == "error":
-                record_waste(w, direct)
+                record_waste(w, direct, fname)
             spool_notes = deduct_spool_weight(fname, meta, w)
             lines = [t("print_error") if state == "error" else t("print_cancelled")]
             if state == "error" and msg:

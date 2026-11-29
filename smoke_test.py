@@ -404,6 +404,23 @@ def check_features():
         fail("cfs/archive fixes", ", ".join(b22))
     else:
         ok("cfs shows assigned spool, archive statuses split")
+    # 1.7.15: цвет катушки синхронизирован с названием; журнал брака
+    # позволяет отменить только последнюю запись.
+    # 1.7.15: the spool colour is synced with its name; the waste log allows
+    # undoing the last entry only.
+    b23 = []
+    if "def hex_from_color_name" not in py:
+        b23.append("hex_from_color_name")
+    if 'hex_from_color_name(sp.get("name") or "")' not in py:
+        b23.append("state migration for hex")
+    if "def _handle_waste_undo" not in py or '"/api/waste/undo"' not in py:
+        b23.append("waste undo endpoint")
+    b23 += [n for n in ("undoWaste", "waste_undo", "waste_undo_empty",
+                        "guessColorByName(sp.name") if n not in html]
+    if b23:
+        fail("spool colour / waste undo", ", ".join(b23))
+    else:
+        ok("spool colour sync + waste undo")
 
 
 def check_line_endings():
