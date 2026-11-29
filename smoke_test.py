@@ -207,13 +207,13 @@ def check_currency():
         ok("spool tracking is config-only")
     else:
         fail("spool tracking", "expected no #spool-toggle in the panel and a config.ini option")
-    # Модалка катушки: подписи, режим взвешивания, палитра, hex и диалоги Telegram.
-    # Spool modal: labels, weigh mode, palette, hex and Telegram dialogs.
+    # Модалка катушки: подписи, режим взвешивания, палитра и inline-подтверждение.
+    # Spool modal: labels, weigh mode, palette and inline confirmation.
     if ("spool_bad_weight" in html and "data-i18n-ph" in html
-            and "askConfirm" in html and "spool_edit_title" in html):
-        ok("spool modal: labels, weigh mode, Telegram confirm")
+            and "confirm_short" in html and "spool_edit_title" in html):
+        ok("spool modal: labels, weigh mode, inline confirm")
     else:
-        fail("spool modal", "expected labels, data-i18n-ph, askConfirm and edit title")
+        fail("spool modal", "expected labels, data-i18n-ph, confirm_short and edit title")
     if '"palette": _palette_payload()' in py:
         ok("spool palette in payload")
     else:
@@ -300,6 +300,38 @@ def check_features():
         fail("archive model card", ", ".join(arch_absent))
     else:
         ok("archive model card (preview via /api/model)")
+    # 1.7.9: числовые хелперы, отсутствие модальных окон, слоты, отмена, валюта.
+    # 1.7.9: numeric helpers, no modal popups, slots, cancel accounting, currency.
+    missing = [n for n in ("def _as_int", "def _as_float") if n not in py]
+    if missing:
+        fail("numeric helpers", ", ".join(missing))
+    else:
+        ok("numeric helpers defined (_as_int/_as_float)")
+    if re.search(r"tg\.showAlert|window\.alert|(?<![.\w])alert\(", html):
+        fail("no modal popups", "alert/showAlert still present in the panel")
+    else:
+        ok("no modal popups (toast only)")
+    slot_absent = [n for n in ("slot-modal", "openSlotModal", "assignSlotAuto", "slot-search") if n not in html]
+    slot_absent += [n for n in ("spool_auto_btn", "slot_reset_done", "_handle_slot_assign") if n not in py]
+    if slot_absent:
+        fail("CFS slot reassignment", ", ".join(slot_absent))
+    else:
+        ok("CFS slot reassignment (panel + bot, auto reset)")
+    if ("def calc_costs(meta, duration_sec=0, used_mm=0, allow_estimate=True)" in py
+            and "allow_estimate=False" in py
+            and "def record_material_usage(meta, used_mm, fname=\"\", allow_estimate=True)" in py):
+        ok("cancel/error uses actual usage only")
+    else:
+        fail("cancel accounting", "expected the allow_estimate flag in calc_costs/record_material_usage")
+    if ('DEFAULT_CURRENCY = "RUB"' in py and "ui_prefs.json" in py
+            and "def load_ui_prefs" in py and "def save_ui_prefs" in py):
+        ok("currency defaults to RUB + ui_prefs persistence")
+    else:
+        fail("currency persistence", "expected RUB default and ui_prefs.json")
+    if "_handle_waste_reset" in py and "/resetwaste" in py and "waste_reset" in html:
+        ok("waste counters reset (bot + panel)")
+    else:
+        fail("waste reset", "expected /resetwaste and the panel button")
 
 
 def check_line_endings():

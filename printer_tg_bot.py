@@ -11,7 +11,7 @@ try:
 except ImportError:  # Windows: блокировка второго экземпляра недоступна / no flock on Windows
     fcntl = None
 
-VERSION = "1.7.8"
+VERSION = "1.7.9"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -145,6 +145,8 @@ LANG = {
         "filament_out": "⚠️ <b>Кончился филамент!</b>\nПечать на паузе.",
         "print_error": "❌ <b>Ошибка печати:</b>",
         "print_cancelled": "⏹ <b>Печать остановлена/отменена:</b>",
+        "cancelled_before_start": "ℹ️ Печать отменена до начала: расход и брак не зафиксированы.",
+        "waste_reset_done": "🧹 Счётчики брака обнулены.",
         "missed_end": "⏹ <b>Пропущенное завершение печати (статус: %s):</b>",
         "file": "• Файл: <b>%s</b>",
         "duration": "• Длительность: <b>~%s</b>",
@@ -194,6 +196,8 @@ LANG = {
         "select_slot": "📥 <b>Выберите бобину для Слота %s:</b>",
         "spool_selected": "✅ Катушка выбрана",
         "slot_refined": "✅ Слот %s уточнен",
+        "slot_reset_done": "↩️ Слот %s: снова автоопределение",
+        "spool_auto_btn": "🤖 Авто (по цвету CFS)",
         "delete_prompt": "🗑 <b>Удаление катушки:</b>\nВыберите катушку из списка:",
         "delete_confirm": "⚠️ <b>Вы уверены, что хотите удалить катушку?</b>\n• <b>%s</b> (%.0f г)",
         "delete_yes": "✅ Да, удалить",
@@ -345,6 +349,8 @@ LANG = {
         "filament_out": "⚠️ <b>Filament out!</b>\nPrint paused.",
         "print_error": "❌ <b>Print error:</b>",
         "print_cancelled": "⏹ <b>Print stopped/cancelled:</b>",
+        "cancelled_before_start": "ℹ️ Print cancelled before the start: no usage or waste recorded.",
+        "waste_reset_done": "🧹 Waste counters reset.",
         "missed_end": "⏹ <b>Missed print completion (status: %s):</b>",
         "file": "• File: <b>%s</b>",
         "duration": "• Duration: <b>~%s</b>",
@@ -394,6 +400,8 @@ LANG = {
         "select_slot": "📥 <b>Select spool for Slot %s:</b>",
         "spool_selected": "✅ Spool selected",
         "slot_refined": "✅ Slot %s refined",
+        "slot_reset_done": "↩️ Slot %s: back to automatic",
+        "spool_auto_btn": "🤖 Auto (CFS colour)",
         "delete_prompt": "🗑 <b>Delete spool:</b>\nSelect from list:",
         "delete_confirm": "⚠️ <b>Are you sure you want to delete this spool?</b>\n• <b>%s</b> (%.0f g)",
         "delete_yes": "✅ Yes, delete",
@@ -529,6 +537,9 @@ def _set_language(lang):
         st["settings"] = settings
 
     mutate_state(_apply)
+    # Язык тоже дублируем в ui_prefs: переживёт сброс состояния.
+    # Mirror the language into ui_prefs so it survives a state reset.
+    save_ui_prefs(language=lang)
     global MAIN_KB, WELCOME_KB, MAINT_KB, RESET_KB
     MAIN_KB = get_main_kb()
     WELCOME_KB = get_welcome_kb()
@@ -566,9 +577,12 @@ def _refresh_menu_button():
 
 
 def get_language():
-    """Возвращает текущий язык из настроек (по умолчанию 'ru')."""
-    st = load_state()
-    return (st.get("settings") or {}).get("language", "ru")
+    """Текущий язык: state → ui_prefs → 'ru'.
+    Current language: state -> ui_prefs -> 'ru'."""
+    lang = (load_state().get("settings") or {}).get("language")
+    if lang in ("ru", "en"):
+        return lang
+    return _ui_prefs.get("language") or "ru"
 
 _last_kb_lang = [None]
 
@@ -1188,16 +1202,22 @@ def price_for(meta, fname=""):
         types = ["PLA"]
     return sum(FILAMENT_PRICE_BY_TYPE.get(t, FILAMENT_PRICE_KG) for t in types) / max(1, len(types))
 
-def calc_costs(meta, duration_sec=0, used_mm=0):
+def calc_costs(meta, duration_sec=0, used_mm=0, allow_estimate=True):
+    """Стоимость печати. allow_estimate=False — только фактический расход:
+    так отмена до старта не превращается в «брак на всю модель».
+    Print cost. allow_estimate=False uses actual usage only, so a cancel
+    before the first extrusion is never billed as the whole model."""
     dens = density_for(meta)
     price_kg = price_for(meta)
     if used_mm > 0:
         w = (used_mm / 1000.0) * dens
-    else:
+    elif allow_estimate:
         w = meta.get("filament_weight_total", 0) or 0
-    if w <= 0:
-        lmm = meta.get("filament_total", 0) or 0
-        if lmm > 0: w = (lmm / 1000.0) * dens
+        if w <= 0:
+            lmm = meta.get("filament_total", 0) or 0
+            if lmm > 0: w = (lmm / 1000.0) * dens
+    else:
+        w = 0.0
     h = duration_sec / 3600.0
     elec = h * PRINTER_POWER_KW * ELEC_PRICE_KWH
     direct = (w / 1000.0) * price_kg + elec
@@ -1240,22 +1260,72 @@ def cfg_price(mat, st=None):
 
 
 # Суммы хранятся в валюте, в которой их ввёл пользователь; символ — только
-# оформление. Курсов и конвертации нет: русскоязычный вводит рубли,
-# англоязычный — доллары, и ничего не пересчитывается.
+# оформление. Курсов и конвертации нет.
 # Amounts are stored in the currency the user entered them in; the symbol is
-# formatting only. There are no rates or conversion: a Russian-speaking user
-# enters rubles, an English-speaking user enters dollars, nothing is converted.
+# formatting only. There are no rates or conversion.
 CURRENCY_SYMBOLS = {"RUB": "₽", "USD": "$", "EUR": "€"}
-DEFAULT_CURRENCY_BY_LANG = {"ru": "RUB", "en": "USD"}
+# Валюта по умолчанию всегда рубли: язык на неё больше не влияет.
+# Rubles are the default currency; the language no longer affects it.
+DEFAULT_CURRENCY = "RUB"
+DEFAULT_CURRENCY_BY_LANG = {"ru": DEFAULT_CURRENCY, "en": DEFAULT_CURRENCY}
+
+# Настройки интерфейса, которые должны переживать обновление и сброс state.
+# Файл не входит в OTA-манифест, поэтому обновление его не перезаписывает.
+# UI preferences that must survive updates and state resets. The file is not
+# part of the OTA manifest, so updates never overwrite it.
+UI_PREFS_FILE = os.path.join(BASE_DIR, "ui_prefs.json")
+_ui_prefs = {"currency": "", "language": ""}
+
+
+def load_ui_prefs():
+    """Читает ui_prefs.json; при ошибке оставляет значения по умолчанию.
+    Reads ui_prefs.json; keeps the defaults on failure."""
+    global _ui_prefs
+    try:
+        with open(UI_PREFS_FILE, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except Exception:
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    cur = str(raw.get("currency") or "").strip().upper()
+    lang = str(raw.get("language") or "").strip().lower()
+    _ui_prefs = {
+        "currency": cur if cur in CURRENCY_SYMBOLS else "",
+        "language": lang if lang in ("ru", "en") else "",
+    }
+    return dict(_ui_prefs)
+
+
+def save_ui_prefs(**updates):
+    """Сохраняет настройки интерфейса атомарно, не трогая state.
+    Persists UI preferences atomically without touching the state."""
+    global _ui_prefs
+    prefs = dict(_ui_prefs)
+    for key, value in updates.items():
+        if key in prefs and value:
+            prefs[key] = str(value)
+    try:
+        _write_state_file(UI_PREFS_FILE, prefs)
+        _ui_prefs = prefs
+    except Exception as e:
+        log.warning("Не удалось сохранить ui_prefs / cannot save ui_prefs: %s", e)
+
+
+# Читаем настройки интерфейса сразу: ими пользуются и фоновые воркеры.
+# Read UI preferences right away: background workers rely on them too.
+load_ui_prefs()
 
 
 def currency_code():
-    """Валюта пользователя: из настроек, иначе по языку (ru→RUB, en→USD).
-    User currency from settings, otherwise derived from the language."""
+    """Валюта: ui_prefs → state → RUB (язык не учитывается).
+    Currency: ui_prefs -> state -> RUB (the language is ignored)."""
+    if _ui_prefs.get("currency") in CURRENCY_SYMBOLS:
+        return _ui_prefs["currency"]
     code = str(cfg("currency") or "").upper()
     if code in CURRENCY_SYMBOLS:
         return code
-    return DEFAULT_CURRENCY_BY_LANG.get(get_language(), "RUB")
+    return DEFAULT_CURRENCY
 
 
 def money(value, decimals=0):
@@ -1501,9 +1571,19 @@ def deduct_spool_weight(filename, meta, weight_g):
                 sp["rem_g"] = round(max(0.0, sp["rem_g"] - take), 1)
                 left_to_sub -= take
                 notes.append("%s: осталось <b>%.0f г</b>" % (sp_title(sp), sp["rem_g"]))
+        # Привязку сохраняем, пока катушка не опустела: иначе ручной выбор
+        # терялся после каждой печати. Слот освобождается только для пустой
+        # катушки, чтобы автоопределение подхватило новую.
+        # Keep the binding until the spool is empty; otherwise a manual choice
+        # disappeared after every print.
         overrides = st.get("slot_overrides") or {}
         for let, _ in used:
-            overrides.pop(let, None)
+            ov = overrides.get(let)
+            if not ov:
+                continue
+            sp = next((x for x in (st.get("spools") or []) if x.get("id") == ov.get("id")), None)
+            if not sp or (sp.get("rem_g") or 0) <= 0:
+                del overrides[let]
         st["slot_overrides"] = overrides
 
     mutate_state(_apply)
@@ -1554,7 +1634,7 @@ def build_spools_view():
     }
     return "\n".join(lines), kb
 
-def build_spool_picker(prefix, back_cb, page=0, pref_mat=None):
+def build_spool_picker(prefix, back_cb, page=0, pref_mat=None, auto_cb=None):
     spools = [s for s in (load_state().get("spools") or []) if s.get("rem_g", 0) > 0]
     if pref_mat:
         spools.sort(key=lambda x: (0 if x.get("mat") == pref_mat else 1, x.get("id", 0)))
@@ -1574,6 +1654,10 @@ def build_spool_picker(prefix, back_cb, page=0, pref_mat=None):
             rows.append(row); row = []
     if row:
         rows.append(row)
+    # Кнопка «Авто» возвращает слот к автоопределению по цвету CFS.
+    # The "Auto" button restores automatic CFS colour detection.
+    if auto_cb:
+        rows.append([{"text": t("spool_auto_btn"), "callback_data": auto_cb}])
     if total_pages > 1:
         nav = []
         if page > 0:
@@ -1596,11 +1680,15 @@ def detect_material_types(meta, fname=""):
         if known in up: return [known]
     return ["PLA"]
 
-def record_material_usage(meta, used_mm, fname=""):
+def record_material_usage(meta, used_mm, fname="", allow_estimate=True):
     """Учитывает расход пластика по типам атомарно.
-    Records filament usage per material in one transaction."""
-    if used_mm <= 0: used_mm = meta.get("filament_total", 0) or 0
-    if used_mm <= 0: return
+    allow_estimate=False — только фактический расход (отмена/ошибка).
+    Records filament usage per material in one transaction.
+    allow_estimate=False uses actual usage only (cancel/error)."""
+    if used_mm <= 0 and allow_estimate:
+        used_mm = meta.get("filament_total", 0) or 0
+    if used_mm <= 0:
+        return
     types = detect_material_types(meta, fname)
     share = (used_mm / 1000.0) / len(types)
 
@@ -1837,8 +1925,10 @@ def handle_missed_job_end(old_fname):
         if status == "completed":
             process_completed_job(old_fname, meta, dur, umm, send_video=True)
             return
-        record_material_usage(meta, umm, old_fname)
-        w, direct, full, _, depr = calc_costs(meta, dur, umm)
+        # Пропущенное завершение не-«completed»: только фактический расход.
+        # A missed non-completed job: actual usage only, never the whole model.
+        record_material_usage(meta, umm, old_fname, allow_estimate=False)
+        w, direct, full, _, depr = calc_costs(meta, dur, umm, allow_estimate=False)
         record_waste(w, direct)
         spool_notes = deduct_spool_weight(old_fname, meta, w)
         update_counters(0)
@@ -2100,7 +2190,9 @@ def _handle_update(item):
                 slots, _, _, _ = get_cfs_slots()
                 p_mat = slots.get(let, {}).get("mat") if let in slots else None
                 title_ov = t("select_current") if let == "SINGLE" else t("select_slot", let)
-                out(title_ov, build_spool_picker("sp_ovset_%s_" % let, "btn_spools" if let == "SINGLE" else "sp_ov_menu", 0, p_mat))
+                out(title_ov, build_spool_picker("sp_ovset_%s_" % let,
+                                                 "btn_spools" if let == "SINGLE" else "sp_ov_menu",
+                                                 0, p_mat, auto_cb="sp_ovset_%s_0" % let))
         elif data.startswith("sp_ovset_"):
             nums = [p for p in data.split("_") if p.isdigit()]
             let = data.split("_")[2]
@@ -2112,17 +2204,23 @@ def _handle_update(item):
 
             def _apply(st):
                 if let == "SINGLE":
-                    st["single_spool_id"] = sid
+                    st["single_spool_id"] = sid or None
                     return True
                 if let not in slots:
                     return False
                 overrides = st.get("slot_overrides") or {}
-                overrides[let] = {"id": sid, "hex": slots[let]["hex"], "mat": slots[let]["mat"]}
+                if sid:
+                    overrides[let] = {"id": sid, "hex": slots[let]["hex"], "mat": slots[let]["mat"]}
+                else:
+                    overrides.pop(let, None)
                 st["slot_overrides"] = overrides
                 return True
 
             if mutate_state(_apply):
-                tg_answer_cb(cb_id, t("spool_selected") if let == "SINGLE" else t("slot_refined", let))
+                if not sid:
+                    tg_answer_cb(cb_id, t("slot_reset_done", let))
+                else:
+                    tg_answer_cb(cb_id, t("spool_selected") if let == "SINGLE" else t("slot_refined", let))
             view, kb = build_spools_view(); out(view, kb)
         elif data == "sp_del_menu":
             awaiting_spool = False; edit_spool_id = None; tg_answer_cb(cb_id)
@@ -2229,6 +2327,17 @@ def _handle_update(item):
     if txt.startswith("/stats"): tg_send(format_stats(), MAIN_KB)
     elif txt.startswith("/consumables"): tg_send(format_consumables(), MAIN_KB)
     elif txt.startswith("/status"): send_usb_photo(format_status(), MAIN_KB)
+    elif txt.startswith("/resetwaste"):
+        # Обнуление счётчиков брака после исправления учёта отмен.
+        # Reset waste counters after the cancellation accounting fix.
+        def _reset_waste(st):
+            st["waste_g"] = 0.0
+            st["waste_rub"] = 0.0
+            st["week_waste_g"] = 0.0
+            st["week_waste_rub"] = 0.0
+
+        mutate_state(_reset_waste)
+        tg_send(t("waste_reset_done"), MAIN_KB)
     elif txt.startswith("/spools"): view, kb = build_spools_view(); tg_send(view, kb)
     elif txt.startswith(("/start", "/help")): awaiting_spool = False; edit_spool_id = None; tg_send(t("panel_title"), MAIN_KB)
 
@@ -3290,6 +3399,34 @@ def get_panel_payload(force=False):
     return out
 
 
+def _as_int(value, default=None):
+    """Аккуратно приводит значение к int (default при ошибке).
+    Safely converts a value to int; returns default on failure."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, str) and not value.strip():
+        return default
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_float(value, default=None):
+    """Аккуратно приводит значение к float (default при ошибке).
+    Safely converts a value to float; returns default on failure."""
+    if value is None:
+        return default
+    if isinstance(value, str) and not value.strip():
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _panel_worker():
     """Обновляет кэш панели в фоне / refreshes the panel cache in background."""
     while True:
@@ -3416,6 +3553,8 @@ class WebAppHandler(BaseHTTPRequestHandler):
                 self._handle_light_toggle()
             elif path == "/api/settings/language":
                 self._handle_language(params)
+            elif path == "/api/waste/reset":
+                self._handle_waste_reset()
             elif path == "/api/update/status":
                 self._send_json(200, {
                     "ok": True,
@@ -3447,6 +3586,20 @@ class WebAppHandler(BaseHTTPRequestHandler):
             log.exception("API Error on %s: %s", path, e)
             # Внутренние детали не отдаём клиенту / do not leak internals to the client
             self._send_json(500, {"error": "internal error"})
+
+    def _handle_waste_reset(self):
+        """Обнуляет счётчики брака, испорченные отменами до старта.
+        Resets waste counters polluted by cancels before the start."""
+
+        def _apply(st):
+            st["waste_g"] = 0.0
+            st["waste_rub"] = 0.0
+            st["week_waste_g"] = 0.0
+            st["week_waste_rub"] = 0.0
+
+        mutate_state(_apply)
+        _invalidate_panel_cache()
+        self._send_json(200, {"ok": True})
 
     def _handle_spool_delta(self, params):
         sid = _as_int(params.get("id"))
@@ -3528,13 +3681,19 @@ class WebAppHandler(BaseHTTPRequestHandler):
         # Some values may have been applied even if other fields failed,
         # so the cache is invalidated unconditionally.
         _invalidate_panel_cache()
+        # Дублируем валюту в ui_prefs: этот файл не входит в OTA-манифест,
+        # поэтому выбор переживает обновления и сброс state.
+        # Mirror the currency into ui_prefs: the file is not part of the OTA
+        # manifest, so the choice survives updates and state resets.
+        wanted = str(params.get("currency") or "").strip().upper()
+        if wanted in CURRENCY_SYMBOLS:
+            save_ui_prefs(currency=wanted)
         code = currency_code()
         # Проверяем, что запись реально дошла до файла: иначе панель покажет
         # «сохранено», а после перезапуска значение вернётся назад.
         # Verify the write actually reached the file; otherwise the panel says
         # "saved" while the value reverts after a restart.
         saved = str(((load_state().get("settings") or {}).get("currency")) or "").upper()
-        wanted = str(params.get("currency") or "").strip().upper()
         if wanted and saved != wanted:
             log.error("settings/save: currency not persisted (wanted=%s saved=%s)", wanted, saved)
             self._send_json(500, {"ok": False, "error": "state write failed",
@@ -3640,28 +3799,42 @@ class WebAppHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True})
 
     def _handle_slot_assign(self, params):
+        """Ручное назначение катушки на слот CFS.
+        `spool_id = 0` снимает привязку и возвращает автоопределение.
+        Manually binds a spool to a CFS slot; `spool_id = 0` clears the binding
+        and restores automatic detection."""
         letter = str(params.get("slot") or "")
         sid = _as_int(params.get("spool_id"))
-        if sid is None:
-            self._send_json(400, {"error": "bad spool_id"})
+        if sid is None or sid < 0:
+            self._send_json(400, {"ok": False, "error": "bad spool_id"})
             return
+        if sid > 0:
+            exists = any(sp.get("id") == sid and (sp.get("rem_g") or 0) > 0
+                         for sp in (load_state().get("spools") or []))
+            if not exists:
+                self._send_json(404, {"ok": False, "error": "spool not found"})
+                return
 
         def _apply(st):
             if letter == "SINGLE":
-                st["single_spool_id"] = sid
+                st["single_spool_id"] = sid or None
                 return True
             slots, _, _, _ = get_cfs_slots()
             if letter not in slots:
                 return False
             overrides = st.get("slot_overrides") or {}
-            overrides[letter] = {"id": sid, "hex": slots[letter]["hex"], "mat": slots[letter]["mat"]}
+            if sid:
+                overrides[letter] = {"id": sid, "hex": slots[letter]["hex"], "mat": slots[letter]["mat"]}
+            else:
+                overrides.pop(letter, None)
             st["slot_overrides"] = overrides
             return True
 
         if not mutate_state(_apply):
-            self._send_json(404, {"error": "unknown slot"})
+            self._send_json(404, {"ok": False, "error": "unknown slot"})
         else:
-            self._send_json(200, {"ok": True})
+            _invalidate_panel_cache()
+            self._send_json(200, {"ok": True, "slot": letter, "spool_id": sid or 0})
 
     def _handle_printer_cmd(self, params):
         cmd = str(params.get("cmd") or "")
@@ -3787,6 +3960,7 @@ class WebAppHandler(BaseHTTPRequestHandler):
             st["settings"] = settings
 
         mutate_state(_apply)
+        save_ui_prefs(language=lang)
         _invalidate_panel_cache()
         # Пересобираем все клавиатуры, включая приветствие.
         # Rebuild every keyboard, the welcome one included.
@@ -4018,14 +4192,24 @@ def migrate_state(st):
             if str(sp.get(field) or "").strip().lower() == "коралловый":
                 sp[field] = "Розовый"
                 changed = True
-    if settings.get("currency") not in CURRENCY_SYMBOLS:
-        settings["currency"] = DEFAULT_CURRENCY_BY_LANG.get(settings.get("language", "ru"), "RUB")
+    # Валюта: приоритет у ui_prefs (переживает обновления), иначе RUB.
+    # Currency: ui_prefs wins (it survives updates), otherwise RUB.
+    pref_cur = _ui_prefs.get("currency")
+    if pref_cur in CURRENCY_SYMBOLS:
+        if settings.get("currency") != pref_cur:
+            settings["currency"] = pref_cur
+            changed = True
+    elif settings.get("currency") not in CURRENCY_SYMBOLS:
+        settings["currency"] = DEFAULT_CURRENCY
         changed = True
     if st.get("schema_version") != STATE_SCHEMA_VERSION:
         st["schema_version"] = STATE_SCHEMA_VERSION
         changed = True
     return changed
 
+# ui_prefs.json читаем до миграции: валюта и язык оттуда приоритетнее.
+# Read ui_prefs.json before migration: its currency and language win.
+load_ui_prefs()
 _st = load_state()
 if migrate_state(_st):
     save_state(_st)
@@ -4126,8 +4310,14 @@ while True:
         elif state == "complete" and last_state != "complete":
             process_completed_job(fname, get_file_meta(fname), print_dur, used_mm, send_video=True)
         elif (state == "error" and last_state != "error") or (state in ("standby", "cancelled") and last_state in ("printing", "paused")):
-            meta = get_file_meta(fname); record_material_usage(meta, used_mm, fname)
-            w, direct, full, _, depr = calc_costs(meta, print_dur, used_mm); record_waste(w, direct)
+            meta = get_file_meta(fname)
+            # Отмена/ошибка: только фактический расход. Оценка по метаданным
+            # запрещена, иначе отмена до старта уводит в брак всю модель.
+            # Cancel/error: actual usage only. Metadata estimates are forbidden,
+            # otherwise a cancel before the start wastes the whole model.
+            record_material_usage(meta, used_mm, fname, allow_estimate=False)
+            w, direct, full, _, depr = calc_costs(meta, print_dur, used_mm, allow_estimate=False)
+            record_waste(w, direct)
             spool_notes = deduct_spool_weight(fname, meta, w)
             lines = [t("print_error") if state == "error" else t("print_cancelled")]
             if state == "error" and msg:
@@ -4138,6 +4328,8 @@ while True:
                     t("waste_filament", w),
                     t("waste_cost", money(direct), money(full))])
             if spool_notes: lines.extend(["", spool_notes])
+            if state != "error" and used_mm <= 0 and print_dur <= 0:
+                lines.append(t("cancelled_before_start"))
             out_txt = "\n".join(lines)
             if state == "error": send_usb_photo(out_txt, MAIN_KB)
             else: tg_send(out_txt, MAIN_KB)

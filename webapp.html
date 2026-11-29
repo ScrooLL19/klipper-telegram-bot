@@ -458,6 +458,25 @@
       border-bottom: 1px solid #7a3a3a;
     }
     .offline-bar.visible { display: block; }
+    /* Неблокирующий тост: сам исчезает и не перекрывает интерфейс.
+       Non-blocking toast: hides itself and never blocks the UI. */
+    .toast {
+      position: fixed;
+      left: 16px;
+      right: 16px;
+      bottom: 84px;
+      display: none;
+      background: #242b3d;
+      border: 1px solid #3a4258;
+      color: #e8eaed;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 13px;
+      text-align: center;
+      pointer-events: none;
+      z-index: 1000;
+    }
+    .toast.visible { display: block; }
     .empty-state {
       text-align: center;
       padding: 30px 10px;
@@ -554,6 +573,7 @@
     <div class="card">
       <div class="title" data-i18n="stats_summary">📈 Сводка и затраты</div>
       <div id="stats-summary"></div>
+      <button class="btn btn-sm" id="btn-reset-waste" style="margin-top:8px" onclick="resetWaste(this)" data-i18n="waste_reset">🧹 Обнулить брак</button>
     </div>
     <div class="card">
       <div class="title" data-i18n="stats_materials">🧵 Расход по типам пластика</div>
@@ -745,6 +765,23 @@
     </div>
   </div>
 
+  <!-- Модальное окно: выбор катушки для слота CFS -->
+  <div id="slot-modal" class="modal">
+    <div class="modal-box">
+      <div class="title"><span id="slot-modal-title"></span><span style="cursor:pointer;float:right" onclick="closeSlotModal()">✖</span></div>
+      <div class="search-row">
+        <input id="slot-search" class="search-input" type="search" data-i18n-ph="spool_search_ph" placeholder="Поиск: №, материал, цвет">
+      </div>
+      <div id="slot-spool-list"></div>
+      <div class="actions">
+        <button class="btn" onclick="closeSlotModal()" data-i18n="cancel">Отмена</button>
+        <button class="btn" onclick="assignSlotAuto()" data-i18n="slot_auto">Авто (по цвету CFS)</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
   <!-- Навигация -->
   <div class="nav">
     <button class="active" onclick="switchTab('printer', this)"><span class="ico">📊</span><span data-i18n="tab_printer">Принтер</span></button>
@@ -904,6 +941,12 @@
         "currency_hint": "Все суммы и цены вводятся и отображаются в этой валюте — без пересчёта по курсу",
         "spool_saved": "Катушка сохранена",
         "confirm_delete": "Удалить катушку?",
+        "confirm_short": "Точно?",
+        "waste_reset": "🧹 Обнулить брак",
+        "slot_refine": "Уточнить",
+        "slot_pick_title": "Слот {0}: какая катушка стоит?",
+        "slot_auto": "Авто (по цвету CFS)",
+        "slot_reset_done": "Слот {0}: снова автоопределение",
         "axis_moving": "Прогон оси...",
         "axis_done": "Ось прогнана",
         "light_on": "Свет включён",
@@ -1066,6 +1109,12 @@
         "currency_hint": "All amounts and prices are entered and shown in this currency — no exchange-rate conversion",
         "spool_saved": "Spool saved",
         "confirm_delete": "Delete spool?",
+        "confirm_short": "Sure?",
+        "waste_reset": "🧹 Clear waste",
+        "slot_refine": "Change",
+        "slot_pick_title": "Slot {0}: which spool is loaded?",
+        "slot_auto": "Auto (CFS colour)",
+        "slot_reset_done": "Slot {0}: back to automatic",
         "axis_moving": "Moving axis...",
         "axis_done": "Axis moved",
         "light_on": "Light on",
@@ -1435,9 +1484,9 @@
     }
 
     function moveAxis(axis) {
-      alert(t('axis_moving'));
+      notify(t('axis_moving'));
       apiPost('/api/move', { axis: axis }).then(() => {
-        alert(t('axis_done'));
+        notify(t('axis_done'));
       });
     }
 
@@ -1474,6 +1523,7 @@
             <div class="slot-info" style="text-align:right;min-width:70px">
               <div class="name">${s.rem_g} ${t('g_left')}</div>
               <div class="sub">${s.spool_title}</div>
+              <button class="btn btn-sm" style="margin-top:6px;padding:4px 8px" onclick="openSlotModal('${s.slot}')">✏️ ${t('slot_refine')}</button>
             </div>
           </div>
         `}).join('');
@@ -1486,7 +1536,7 @@
         if (active) {
           const pct = active.rem_g > 0 ? Math.min(100, (active.rem_g / 1000) * 100) : 0;
           const colorClass = getSpoolProgressColor(pct);
-          activeDiv.innerHTML = '<div class="slot-row"><div class="slot-color" style="background:' + active.hex + '"></div><div class="slot-info" style="flex:1"><div class="name">' + active.spool_title + '</div><div class="sub">' + active.mat + '</div><div class="progress-bar" style="margin:4px 0 0 0"><div class="progress-fill ' + colorClass + '" style="width:' + pct + '%"></div></div></div><div class="slot-info" style="text-align:right;min-width:70px"><div class="name">' + active.rem_g + ' ' + t('g_left') + '</div></div></div>';
+          activeDiv.innerHTML = '<div class="slot-row"><div class="slot-color" style="background:' + active.hex + '"></div><div class="slot-info" style="flex:1"><div class="name">' + active.spool_title + '</div><div class="sub">' + active.mat + '</div><div class="progress-bar" style="margin:4px 0 0 0"><div class="progress-fill ' + colorClass + '" style="width:' + pct + '%"></div></div></div><div class="slot-info" style="text-align:right;min-width:70px"><div class="name">' + active.rem_g + ' ' + t('g_left') + '</div><button class="btn btn-sm" style="margin-top:6px;padding:4px 8px" onclick="openSlotModal(\'' + active.slot + '\')">✏️ ' + t('slot_refine') + '</button></div></div>';
         } else {
           activeDiv.innerHTML = '<div class="empty-state">' + t('not_assigned') + '</div>';
         }
@@ -1496,7 +1546,7 @@
           const fullW = getSpoolFullWeight(sp);
           const pct = sp.rem_g > 0 ? Math.min(100, (sp.rem_g / fullW) * 100) : 0;
           const colorClass = getSpoolProgressColor(pct);
-          activeDiv.innerHTML = '<div class="slot-row"><div class="slot-color" style="background:' + (sp.hex || '#808080') + '"></div><div class="slot-info" style="flex:1"><div class="name">#' + sp.id + ' ' + sp.mat + ' ' + sp.name + '</div><div class="sub">' + sp.rem_g + ' ' + t('g_left') + ' / ' + fullW + ' ' + t('g_full') + '</div><div class="progress-bar" style="margin:4px 0 0 0"><div class="progress-fill ' + colorClass + '" style="width:' + pct + '%"></div></div></div></div>';
+          activeDiv.innerHTML = '<div class="slot-row"><div class="slot-color" style="background:' + (sp.hex || '#808080') + '"></div><div class="slot-info" style="flex:1"><div class="name">#' + sp.id + ' ' + sp.mat + ' ' + sp.name + '</div><div class="sub">' + sp.rem_g + ' ' + t('g_left') + ' / ' + fullW + ' ' + t('g_full') + '</div><div class="progress-bar" style="margin:4px 0 0 0"><div class="progress-fill ' + colorClass + '" style="width:' + pct + '%"></div></div></div><div class="slot-info" style="text-align:right;min-width:70px"><button class="btn btn-sm" style="padding:4px 8px" onclick="openSlotModal(\'SINGLE\')">✏️ ' + t('slot_refine') + '</button></div></div>';
         } else {
           activeDiv.innerHTML = '<div class="empty-state">' + t('not_assigned') + '</div>';
         }
@@ -1538,25 +1588,26 @@
               <button class="btn btn-sm" onclick="deltaSpool(${s.id}, -10)">-10</button>
               <button class="btn btn-sm" onclick="deltaSpool(${s.id}, 10)">+10</button>
               <button class="btn btn-sm" onclick="openEditSpool(${s.id})">${t('edit_spool')}</button>
-              <button class="btn btn-sm btn-danger" onclick="deleteSpool(${s.id})">${t('delete_spool')}</button>
+              <button class="btn btn-sm btn-danger" onclick="deleteSpool(${s.id}, this)">${t('delete_spool')}</button>
             </div>
           </div>
         `}).join('');
       }
     }
 
-    // Диалоги Telegram WebView надёжнее нативных confirm/alert.
-    // Telegram WebView dialogs are more reliable than native confirm/alert.
+    // Все служебные сообщения — неблокирующим тостом: без нажатия «ОК»
+    // и без перекрытия интерфейса.
+    // Service messages use a non-blocking toast: no "OK" tap, nothing blocked.
+    let toastTimer = null;
     function notify(text) {
-      if (tg && tg.showAlert) tg.showAlert(text);
-      else window.alert(text);
-    }
-
-    function askConfirm(text) {
-      if (tg && tg.showConfirm) {
-        return new Promise(resolve => tg.showConfirm(text, resolve));
-      }
-      return Promise.resolve(window.confirm(text));
+      const el = document.getElementById('toast');
+      if (!el) return;
+      el.textContent = text || '';
+      // Инлайн-стиль надёжнее класса: никакие каскадные правила его не скроют.
+      // Inline style beats any cascading rule that could hide the toast.
+      el.style.display = 'block';
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.style.display = 'none'; }, 4000);
     }
 
     function deltaSpool(id, delta) {
@@ -1566,14 +1617,107 @@
       });
     }
 
-    function deleteSpool(id) {
-      askConfirm(t('confirm_delete')).then(ok => {
-        if (!ok) return;
-        apiPost('/api/spool/delete', { id: id }).then((res) => {
-          if (!res || res.ok === false) { notify(t('spool_error')); return; }
-          loadState(true);
-        }).catch(() => notify(t('spool_error')));
+    function deleteSpool(id, btn) {
+      // Двухшаговое подтверждение прямо в строке: без модальных диалогов.
+      // Two-step inline confirmation: no modal dialogs.
+      if (btn && btn.dataset.confirm !== '1') {
+        btn.dataset.confirm = '1';
+        btn.dataset.label = btn.textContent;
+        btn.textContent = t('confirm_short');
+        setTimeout(() => {
+          if (btn.dataset.confirm === '1') {
+            btn.dataset.confirm = '';
+            btn.textContent = btn.dataset.label || t('delete_spool');
+          }
+        }, 4000);
+        return;
+      }
+      apiPost('/api/spool/delete', { id: id }).then((res) => {
+        if (!res || res.ok === false) {
+          if (btn) { btn.dataset.confirm = ''; btn.textContent = btn.dataset.label || t('delete_spool'); }
+          notify(t('spool_error'));
+          return;
+        }
+        loadState(true);
+      }).catch(() => {
+        if (btn) { btn.dataset.confirm = ''; btn.textContent = btn.dataset.label || t('delete_spool'); }
+        notify(t('spool_error'));
       });
+    }
+
+    // ==================== Слоты CFS: ручное назначение катушки ====================
+    let slotTarget = null;
+    let slotQuery = '';
+
+    function openSlotModal(letter) {
+      slotTarget = letter || 'SINGLE';
+      slotQuery = '';
+      const modal = document.getElementById('slot-modal');
+      const title = document.getElementById('slot-modal-title');
+      const search = document.getElementById('slot-search');
+      if (!modal) return;
+      if (title) title.textContent = tf('slot_pick_title', slotTarget === 'SINGLE' ? '—' : slotTarget);
+      if (search) search.value = '';
+      renderSlotPicker();
+      modal.classList.add('active');
+    }
+
+    function closeSlotModal() {
+      const modal = document.getElementById('slot-modal');
+      if (modal) modal.classList.remove('active');
+      slotTarget = null;
+    }
+
+    function currentSlotSpoolId() {
+      if (!STATE) return null;
+      if (slotTarget === 'SINGLE') return STATE.single_spool_id;
+      const s = (STATE.slots || []).find(x => x.slot === slotTarget);
+      return s ? s.spool_id : null;
+    }
+
+    function renderSlotPicker() {
+      const box = document.getElementById('slot-spool-list');
+      if (!box) return;
+      const spools = ((STATE && STATE.spools) || []).filter(s => (Number(s.rem_g) || 0) > 0);
+      const q = (slotQuery || '').trim().toLowerCase();
+      const rows = q
+        ? spools.filter(s => (`#${s.id} ${s.mat || ''} ${s.name || ''}`).toLowerCase().includes(q))
+        : spools;
+      if (!rows.length) {
+        box.innerHTML = '<div class="empty-state">' + t('spool_not_found') + '</div>';
+        return;
+      }
+      const current = currentSlotSpoolId();
+      rows.sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
+      box.innerHTML = rows.map(s => `
+        <div class="slot-row" style="cursor:pointer" onclick="assignSlot(${s.id})">
+          <div class="slot-color" style="background:${s.hex || '#808080'}"></div>
+          <div class="slot-info" style="flex:1">
+            <div class="name">#${s.id} ${s.mat} ${s.name || ''} ${s.id === current ? '✅' : ''}</div>
+            <div class="sub">${s.rem_g} ${t('g_left')}</div>
+          </div>
+        </div>`).join('');
+    }
+
+    function assignSlot(spoolId) {
+      if (!slotTarget) return;
+      const letter = slotTarget;
+      apiPost('/api/slot/assign', { slot: letter, spool_id: spoolId }).then(res => {
+        if (!res || res.ok === false) { notify(t('spool_error')); return; }
+        closeSlotModal();
+        loadState(true);
+      }).catch(() => notify(t('spool_error')));
+    }
+
+    function assignSlotAuto() {
+      if (!slotTarget) return;
+      const letter = slotTarget;
+      apiPost('/api/slot/assign', { slot: letter, spool_id: 0 }).then(res => {
+        if (!res || res.ok === false) { notify(t('spool_error')); return; }
+        closeSlotModal();
+        notify(tf('slot_reset_done', letter === 'SINGLE' ? '—' : letter));
+        loadState(true);
+      }).catch(() => notify(t('spool_error')));
     }
 
     let editingSpoolId = null;
@@ -1748,10 +1892,41 @@
       if (editingSpoolId) body.id = editingSpoolId;
       apiPost('/api/spool/save', body).then((res) => {
         if (!res || res.ok === false) { notify(t('spool_error')); return; }
+        // Успех виден по закрытой модалке и обновлённому складу: без уведомления.
+        // Success is visible via the closed modal and refreshed stock: no toast.
         closeSpoolModal();
         loadState(true);
-        notify(t('spool_saved'));
       }).catch(() => notify(t('spool_error')));
+    }
+
+    function resetWaste(btn) {
+      // Двухшаговое подтверждение в самой кнопке, без модальных диалогов.
+      // Two-step confirmation in the button itself, no modal dialogs.
+      if (btn && btn.dataset.confirm !== '1') {
+        btn.dataset.confirm = '1';
+        btn.dataset.label = btn.textContent;
+        btn.textContent = t('confirm_short');
+        setTimeout(() => {
+          if (btn.dataset.confirm === '1') {
+            btn.dataset.confirm = '';
+            btn.textContent = btn.dataset.label || t('waste_reset');
+          }
+        }, 4000);
+        return;
+      }
+      apiPost('/api/waste/reset', {}).then(res => {
+        if (!res || res.ok === false) {
+          if (btn) { btn.dataset.confirm = ''; btn.textContent = btn.dataset.label || t('waste_reset'); }
+          notify(t('settings_error'));
+          return;
+        }
+        btn.dataset.confirm = '';
+        btn.textContent = btn.dataset.label || t('waste_reset');
+        loadState(true);
+      }).catch(() => {
+        if (btn) { btn.dataset.confirm = ''; btn.textContent = btn.dataset.label || t('waste_reset'); }
+        notify(t('settings_error'));
+      });
     }
 
     function renderStats() {
@@ -2182,7 +2357,7 @@
           }
           const fields = (res && res.fields) ? ': ' + res.fields.join(', ') : '';
           const status = (res && res.status) ? ' [' + res.status + ']' : '';
-          if (tg && tg.showAlert) tg.showAlert(t('settings_error') + fields + status);
+          notify(t('settings_error') + fields + status);
           loadState(true);
           return;
         }
@@ -2192,12 +2367,13 @@
           STATE.settings.currency = currentCurrency();
           renderAll();
         }
-        if (tg && tg.showAlert) tg.showAlert(t('settings_saved'));
+        // Успешное сохранение видно по погасшей кнопке «Сохранить»: без уведомления.
+        // A successful save is visible via the dimmed save button: no toast.
         loadState(true);
       }).catch(() => {
         settingsDirty = false;
         updateSaveBar();
-        if (tg && tg.showAlert) tg.showAlert(t('settings_error'));
+        notify(t('settings_error'));
         loadState(true);
       });
     }
@@ -2215,16 +2391,13 @@
           btn.disabled = false;
           btn.textContent = t('update_install') + ' v' + r.new_version;
           if (status) status.textContent = t('update_available') + ': v' + r.new_version;
-          if (tg && tg.showAlert) tg.showAlert(t('update_available') + ': v' + r.new_version);
         } else {
           btn.style.display = 'none';
           const msg = (r && r.error) ? (t('update_error') + ': ' + r.error) : t('update_latest');
           if (status) status.textContent = msg;
-          if (tg && tg.showAlert) tg.showAlert(msg);
         }
       }).catch(() => {
         if (status) status.textContent = t('update_error');
-        if (tg && tg.showAlert) tg.showAlert(t('update_error'));
       });
     }
 
@@ -2238,12 +2411,10 @@
       }
       apiPost('/api/update/apply', {}).then(r => {
         if (r && r.ok === false) throw new Error(r.error || 'error');
-        if (tg && tg.showAlert) tg.showAlert(t('update_started'));
         setTimeout(() => pollUpdateStatus(1), 1500);
       }).catch(() => {
         if (btn) btn.disabled = false;
         if (status) status.textContent = t('update_failed');
-        if (tg && tg.showAlert) tg.showAlert(t('update_failed'));
       });
     }
 
@@ -2305,6 +2476,13 @@
       spoolSearch.addEventListener('input', e => {
         spoolQuery = e.target.value || '';
         renderSpools();
+      });
+    }
+    const slotSearch = document.getElementById('slot-search');
+    if (slotSearch) {
+      slotSearch.addEventListener('input', e => {
+        slotQuery = e.target.value || '';
+        renderSlotPicker();
       });
     }
     loadState();
