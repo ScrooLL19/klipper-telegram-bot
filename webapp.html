@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>PrintHub</title>
+  <title>3D Printer</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
     body {
@@ -13,14 +13,33 @@
       min-height: 100vh;
       padding-bottom: 70px;
     }
-    .header {
+    /* Статус-строка сверху: состояние печати, прогресс, слой, ETA.
+       Top status line: print state, progress, layer, ETA. */
+    .status-bar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
       background: #242b3d;
-      padding: 14px 16px;
-      font-size: 18px;
-      font-weight: 600;
+      padding: 10px 16px;
+      font-size: 13px;
       border-bottom: 1px solid #2d3548;
       display: none;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
     }
+    .status-bar.visible { display: flex; }
+    .status-bar .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #8b95a5;
+      flex-shrink: 0;
+    }
+    .status-bar .dot.printing { background: #50c878; }
+    .status-bar .dot.paused { background: #f5a623; }
+    .status-bar .dot.error { background: #e25555; }
+    .status-bar .sep { color: #3a4258; }
     .tab { display: none; padding: 12px; }
     .tab.active { display: block; }
     .card {
@@ -340,6 +359,32 @@
     }
     .filter-row .btn { flex: 1; font-size: 12px; }
     .filter-row .btn.active { background: #4a90e2; }
+    /* Прогон осей: три равные кнопки на всю ширину блока.
+       Axis jog: three equal buttons filling the card width. */
+    .axis-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .axis-row .btn {
+      width: 100%;
+      padding: 10px 4px;
+      font-size: 13px;
+      text-align: center;
+    }
+    /* Кнопка сохранения настроек всегда под рукой.
+       The settings save button stays within reach. */
+    .save-bar {
+      position: sticky;
+      bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+      z-index: 50;
+      margin-top: 4px;
+    }
+    .save-bar .btn { width: 100%; box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
+    .save-bar.dirty .btn { box-shadow: 0 0 0 2px #ffcd3c, 0 6px 18px rgba(0, 0, 0, .45); }
+    /* Запас снизу, чтобы sticky-кнопка не перекрывала последнюю карточку.
+       Bottom room so the sticky button never covers the last card. */
+    #tab-settings { padding-bottom: 60px; }
     .empty-state {
       text-align: center;
       padding: 30px 10px;
@@ -349,7 +394,7 @@
   </style>
 </head>
 <body>
-  <div class="header">PrintHub</div>
+  <div class="status-bar" id="status-bar"></div>
 
   <!-- Вкладка: Принтер -->
   <div id="tab-printer" class="tab active">
@@ -408,7 +453,7 @@
           <div class="desc" data-i18n="spools_desc">Автоматически списывает пластик и следит за остатками</div>
         </div>
         <label class="switch">
-          <input type="checkbox" id="spool-toggle" checked>
+          <input type="checkbox" id="spool-toggle" checked onchange="setSpoolTracking(this.checked)">
           <span class="slider"></span>
         </label>
       </div>
@@ -470,7 +515,7 @@
     </div>
     <div class="card">
       <div class="title" data-i18n="maint_lube">🛠 Прогон осей (смазка)</div>
-      <div style="display:flex;gap:8px;">
+      <div class="axis-row">
         <button class="btn" data-i18n="axis_x" onclick="moveAxis('x')">↔️ Ось X</button>
         <button class="btn" data-i18n="axis_y" onclick="moveAxis('y')">↕️ Ось Y</button>
         <button class="btn" data-i18n="axis_z" onclick="moveAxis('z')">⬆️ Ось Z</button>
@@ -571,7 +616,9 @@
       </div>
     </div>
 
-    <button class="btn btn-primary" style="width:100%" onclick="saveSettings()" data-i18n="save_settings">💾 Сохранить настройки</button>
+    <div class="save-bar" id="save-bar">
+      <button class="btn btn-primary" onclick="saveSettings()" data-i18n="save_settings">💾 Сохранить настройки</button>
+    </div>
   </div>
 
   <!-- Модальное окно: Новая катушка -->
@@ -633,9 +680,16 @@
     let currentLang = localStorage.getItem('printer_lang') || 'ru';
     const DEFAULT_SPOOL_WEIGHT = 1000;
 
-    // Состояние сортировки
-    let sortIdAsc = true;
-    let sortWeightAsc = true;
+    // Сортировка склада: режим (id | weight) и направление, выбор запоминается.
+    // Spool sort: mode (id | weight) and direction, persisted in localStorage.
+    let sortMode = localStorage.getItem('spool_sort_mode') === 'weight' ? 'weight' : 'id';
+    let sortAsc = localStorage.getItem('spool_sort_dir') !== 'desc';
+    // Настройки: есть несохранённые правки — опрос не перезаписывает форму.
+    // Settings: unsaved edits exist — polling must not overwrite the form.
+    let settingsDirty = false;
+    // Переключатель учёта катушек: запрос в полёте (защита от визуального отката).
+    // Spool tracking switch: request in flight (prevents a visual rollback).
+    let spoolTrackingPending = false;
 
     // ==================== МУЛЬТИЯЗЫЧНОСТЬ ====================
     const I18N = {
@@ -768,6 +822,8 @@
         "pf_item_ptfe": "PTFE-трубка",
         "maint_forecast": "~{0} дн. (до {1})",
         "maint_forecast_na": "Недостаточно данных для прогноза",
+        "maint_left_of": "осталось {0} из {1} {2}",
+        "maint_used": "израсходовано {0} {1}",
         "eff_title": "⏱ Эффективность времени",
         "eff_print": "Чистая печать",
         "eff_prep": "Подготовка",
@@ -905,6 +961,8 @@
         "pf_item_ptfe": "PTFE tube",
         "maint_forecast": "~{0} days ({1})",
         "maint_forecast_na": "Not enough data for a forecast",
+        "maint_left_of": "{0} of {1} {2} left",
+        "maint_used": "{0} {1} used",
         "eff_title": "⏱ Time efficiency",
         "eff_print": "Pure printing",
         "eff_prep": "Preparation",
@@ -968,23 +1026,32 @@
     function updateSortButtons() {
       const btnId = document.getElementById('btn-sort-id');
       const btnWeight = document.getElementById('btn-sort-weight');
-      if (btnId) btnId.textContent = sortIdAsc ? t('sort_id_asc') : t('sort_id_desc');
-      if (btnWeight) btnWeight.textContent = sortWeightAsc ? t('sort_weight_asc') : t('sort_weight_desc');
+      const idActive = sortMode === 'id';
+      if (btnId) {
+        btnId.textContent = sortAsc ? t('sort_id_asc') : t('sort_id_desc');
+        btnId.classList.toggle('active', idActive);
+      }
+      if (btnWeight) {
+        btnWeight.textContent = sortAsc ? t('sort_weight_asc') : t('sort_weight_desc');
+        btnWeight.classList.toggle('active', !idActive);
+      }
     }
 
-    function toggleSortId() {
-      sortIdAsc = !sortIdAsc;
-      sortWeightAsc = true;
+    function setSort(mode) {
+      if (sortMode === mode) {
+        sortAsc = !sortAsc;
+      } else {
+        sortMode = mode;
+        sortAsc = true;
+      }
+      localStorage.setItem('spool_sort_mode', sortMode);
+      localStorage.setItem('spool_sort_dir', sortAsc ? 'asc' : 'desc');
       updateSortButtons();
       renderSpools();
     }
 
-    function toggleSortWeight() {
-      sortWeightAsc = !sortWeightAsc;
-      sortIdAsc = true;
-      updateSortButtons();
-      renderSpools();
-    }
+    function toggleSortId() { setSort('id'); }
+    function toggleSortWeight() { setSort('weight'); }
 
     // ==================== API ====================
     // Ключ панели и initData передаются заголовками, а не в URL: они не
@@ -1033,14 +1100,54 @@
       renderSettings();
     }
 
+    // Компактная статус-строка сверху: состояние, прогресс, слой, ETA.
+    // Compact top status line: state, progress, layer, ETA.
+    function renderStatusBar(p) {
+      const bar = document.getElementById('status-bar');
+      if (!bar) return;
+      const states = {
+        printing: t('printing'), paused: t('paused'), complete: t('complete'),
+        standby: t('standby'), error: t('error'), cancelled: t('cancelled')
+      };
+      const state = p.state || '';
+      const parts = [
+        `<span class="dot ${state}"></span><span>${states[state] || t('loading')}</span>`
+      ];
+      if (state === 'printing' || state === 'paused') {
+        parts.push('<span class="sep">·</span>');
+        parts.push(`<span>${(Number(p.progress) || 0).toFixed(1)}%</span>`);
+        if (p.layer && p.total_layer) {
+          parts.push('<span class="sep">·</span>');
+          parts.push(`<span>${t('layer_of').replace('{0}', p.layer).replace('{1}', p.total_layer)}</span>`);
+        }
+        const eta = STATE && STATE.job ? STATE.job.eta_ts : null;
+        if (eta) {
+          const d = new Date(eta * 1000);
+          parts.push('<span class="sep">·</span>');
+          parts.push(`<span>${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>`);
+        }
+      }
+      bar.innerHTML = parts.join(' ');
+      bar.classList.add('visible');
+    }
+
+    // Температура: цель показываем только когда она задана (иначе «25.0 / 0°C»).
+    // Temperature: show the target only when it is set (avoids «25.0 / 0°C»).
+    function formatTemp(cur, target) {
+      const c = Number(cur) || 0;
+      const tgt = Number(target) || 0;
+      return tgt > 0 ? c.toFixed(1) + ' / ' + tgt + '°C' : c.toFixed(1) + '°C';
+    }
+
     function renderPrinter() {
       const p = STATE.printer || {};
       const nozzle = p.nozzle_t || 0;
       const nozzleT = p.nozzle_target || 0;
       const bed = p.bed_t || 0;
       const bedT = p.bed_target || 0;
-      document.getElementById('nozzle-temp').textContent = nozzle.toFixed(1) + ' / ' + nozzleT + '°C';
-      document.getElementById('bed-temp').textContent = bed.toFixed(1) + ' / ' + bedT + '°C';
+      document.getElementById('nozzle-temp').textContent = formatTemp(nozzle, nozzleT);
+      document.getElementById('bed-temp').textContent = formatTemp(bed, bedT);
+      renderStatusBar(p);
       const pct = p.progress || 0;
       document.getElementById('progress-fill').style.width = pct + '%';
       document.getElementById('progress-pct').textContent = pct.toFixed(1) + '%';
@@ -1117,6 +1224,9 @@
     }
 
     function renderSpools() {
+      // До первого ответа сервера STATE пуст: молча ждём данные.
+      // Before the first server response STATE is null: wait for data quietly.
+      if (!STATE) return;
       const slots = STATE.slots || [];
       const spools = STATE.spools || [];
       const singleId = STATE.single_spool_id;
@@ -1167,18 +1277,14 @@
       if (spools.length === 0) {
         listDiv.innerHTML = '<div class="empty-state">' + t('no_spools') + '</div>';
       } else {
-        // Сортировка
+        // Сортировка: по номеру или по остатку, направление общее.
+        // Sort by id or by remaining weight; the direction is shared.
         let sortedSpools = [...spools];
-        if (sortIdAsc) {
-          sortedSpools.sort((a, b) => a.id - b.id);
-        } else {
-          sortedSpools.sort((a, b) => b.id - a.id);
-        }
-        // Если активна сортировка по весу
-        if (!sortIdAsc || document.getElementById('btn-sort-weight').classList.contains('active-sort')) {
-          // noop, используем sortIdAsc по умолчанию
-        }
-        
+        sortedSpools.sort((a, b) => {
+          const av = sortMode === 'weight' ? (Number(a.rem_g) || 0) : (Number(a.id) || 0);
+          const bv = sortMode === 'weight' ? (Number(b.rem_g) || 0) : (Number(b.id) || 0);
+          return sortAsc ? av - bv : bv - av;
+        });
         listDiv.innerHTML = sortedSpools.map(s => {
           const fullW = getSpoolFullWeight(s);
           const pct = s.rem_g > 0 ? Math.min(100, (s.rem_g / fullW) * 100) : 0;
@@ -1452,15 +1558,26 @@
       const forecast = {};
       (fc.items || []).forEach(it => { forecast[it.key] = it; });
       const div = document.getElementById('maint-list');
+      // Везде показываем ОСТАТОК ресурса: бар убывает к нулю, цвет — по остатку.
+      // Everywhere we show the REMAINING life: the bar shrinks to zero and the
+      // colour follows the remaining share.
       const items = [
-        { key: 'maint', label: '🛠 ' + t('maint_interval'), val: c.maint_left_h, max: c.maint_max_h, unit: t('unit_h') },
-        { key: 'nozzle', label: '🔥 ' + t('nozzle_limit'), val: c.nozzle_m, max: c.nozzle_max, unit: t('unit_m') },
-        { key: 'filter', label: '🌬 ' + t('filter_limit'), val: c.filter_h, max: c.filter_max, unit: t('unit_h') },
-        { key: 'ptfe', label: '➰ ' + t('ptfe_limit'), val: c.ptfe_m, max: c.ptfe_max, unit: t('unit_m') },
-        { key: 'cutter', label: '✂️ ' + t('cutter_limit'), val: c.cutter, max: c.cutter_max, unit: '' }
+        { key: 'maint', label: '🛠 ' + t('maint_interval'), left: c.maint_left, max: c.maint_max_h, used: (c.maint_max_h || 0) - (c.maint_left || 0), pct: c.maint_pct, unit: t('unit_h') },
+        { key: 'nozzle', label: '🔥 ' + t('nozzle_limit'), left: c.nozzle_left, max: c.nozzle_max, used: c.nozzle_m, pct: c.nozzle_pct, unit: t('unit_m') },
+        { key: 'filter', label: '🌬 ' + t('filter_limit'), left: c.filter_left, max: c.filter_max, used: c.filter_h, pct: c.filter_pct, unit: t('unit_h') },
+        { key: 'ptfe', label: '➰ ' + t('ptfe_limit'), left: c.ptfe_left, max: c.ptfe_max, used: c.ptfe_m, pct: c.ptfe_pct, unit: t('unit_m') },
+        { key: 'cutter', label: '✂️ ' + t('cutter_limit'), left: c.cutter_left, max: c.cutter_max, used: c.cutter, pct: c.cutter_pct, unit: '' }
       ];
       div.innerHTML = items.map(it => {
-        const pct = it.max > 0 ? Math.min(100, (it.val / it.max) * 100) : 0;
+        const max = Number(it.max) || 0;
+        const used = Number(it.used) || 0;
+        const left = (it.left === undefined || it.left === null)
+          ? Math.max(0, max - used)
+          : Number(it.left);
+        const pct = (it.pct === undefined || it.pct === null)
+          ? (max > 0 ? Math.min(100, (left / max) * 100) : 0)
+          : Number(it.pct);
+        const cls = pct > 50 ? 'green' : (pct > 20 ? 'yellow' : 'red');
         const f = forecast[it.key];
         let fcText = '';
         if (f) {
@@ -1473,14 +1590,15 @@
             fcText = t('maint_forecast_na');
           }
         }
+        const sub = tf('maint_used', used.toFixed(1), it.unit) + (fcText ? ' · ' + fcText : '');
         return `
           <div style="margin-bottom:10px">
             <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">
               <span>${it.label}</span>
-              <span>${it.val.toFixed(1)}${it.unit} / ${it.max}${it.unit}</span>
+              <span>${tf('maint_left_of', left.toFixed(1), max, it.unit)}</span>
             </div>
-            <div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>
-            <div style="font-size:11px;color:#8b95a5;margin-top:3px">${fcText}</div>
+            <div class="progress-bar"><div class="progress-fill ${cls}" style="width:${pct}%"></div></div>
+            <div style="font-size:11px;color:#8b95a5;margin-top:3px">${sub}</div>
           </div>
         `;
       }).join('');
@@ -1495,31 +1613,69 @@
       return code === 'RUB' ? `${n} ${sym}` : `${sym}${n}`;
     }
 
+    function updateSaveBar() {
+      const bar = document.getElementById('save-bar');
+      if (bar) bar.classList.toggle('dirty', settingsDirty);
+    }
+
+    function markSettingsDirty() {
+      if (!settingsDirty) {
+        settingsDirty = true;
+        updateSaveBar();
+      }
+    }
+
+    // Переключатель учёта катушек сохраняется сразу, без общей кнопки.
+    // The spool tracking switch is saved immediately, without the global button.
+    function setSpoolTracking(on) {
+      spoolTrackingPending = true;
+      const revert = () => {
+        spoolTrackingPending = false;
+        const el = document.getElementById('spool-toggle');
+        if (el) el.checked = !on;
+        if (tg && tg.showAlert) tg.showAlert(t('settings_error'));
+      };
+      apiPost('/api/settings/save', { spool_tracking: on }).then((res) => {
+        spoolTrackingPending = false;
+        if (!res || res.ok === false) { revert(); return; }
+        if (STATE && STATE.settings) STATE.settings.spool_tracking = on;
+        loadState(true);
+      }).catch(revert);
+    }
+
     function renderSettings() {
       const s = STATE.settings || {};
       document.getElementById('app-ver').textContent = 'v' + (STATE.version || '1.0.0');
-      document.getElementById('inp-elec').value = s.elec_price || '';
-      document.getElementById('inp-power').value = s.power_kw || '';
-      document.getElementById('inp-depr').value = s.depr_hour || '';
-      document.getElementById('inp-maint').value = s.maint_hours || '';
-      document.getElementById('inp-nozzle').value = s.nozzle_meters || '';
-      document.getElementById('inp-filter').value = s.filter_hours || '';
-      document.getElementById('inp-ptfe').value = s.ptfe_meters || '';
-      document.getElementById('inp-cutter').value = s.cutter_cuts || '';
-      document.getElementById('inp-humidity').value = s.cfs_humidity || '';
-      document.getElementById('inp-tz').value = s.timezone_offset || '';
-      document.getElementById('inp-digest').value = s.digest_hour || '';
-      const curSel = document.getElementById('inp-currency');
-      if (curSel) curSel.value = s.currency || 'RUB';
-      document.getElementById('spool-toggle').checked = s.spool_tracking !== false;
-      const prices = s.prices || {};
-      const pricesDiv = document.getElementById('prices-list');
-      pricesDiv.innerHTML = Object.entries(prices).map(([mat, price]) => `
-        <div class="input-row">
-          <label>${mat}</label>
-          <input type="number" class="price-inp" data-mat="${mat}" value="${price}">
-        </div>
-      `).join('');
+      // Пока есть несохранённые правки, поля не перезаписываем: иначе опрос
+      // каждые 5 с «откатывает» ввод пользователя.
+      // While there are unsaved edits, do not overwrite the fields: otherwise
+      // the 5 s poll visually rolls the user's input back.
+      if (!settingsDirty) {
+        document.getElementById('inp-elec').value = s.elec_price || '';
+        document.getElementById('inp-power').value = s.power_kw || '';
+        document.getElementById('inp-depr').value = s.depr_hour || '';
+        document.getElementById('inp-maint').value = s.maint_hours || '';
+        document.getElementById('inp-nozzle').value = s.nozzle_meters || '';
+        document.getElementById('inp-filter').value = s.filter_hours || '';
+        document.getElementById('inp-ptfe').value = s.ptfe_meters || '';
+        document.getElementById('inp-cutter').value = s.cutter_cuts || '';
+        document.getElementById('inp-humidity').value = s.cfs_humidity || '';
+        document.getElementById('inp-tz').value = s.timezone_offset || '';
+        document.getElementById('inp-digest').value = s.digest_hour || '';
+        const curSel = document.getElementById('inp-currency');
+        if (curSel) curSel.value = s.currency || 'RUB';
+        const prices = s.prices || {};
+        const pricesDiv = document.getElementById('prices-list');
+        pricesDiv.innerHTML = Object.entries(prices).map(([mat, price]) => `
+          <div class="input-row">
+            <label>${mat}</label>
+            <input type="number" class="price-inp" data-mat="${mat}" value="${price}">
+          </div>
+        `).join('');
+      }
+      if (!spoolTrackingPending) {
+        document.getElementById('spool-toggle').checked = s.spool_tracking !== false;
+      }
       highlightLangButtons();
     }
 
@@ -1545,6 +1701,10 @@
         prices_json: JSON.stringify(prices)
       };
       apiPost('/api/settings/save', body).then((res) => {
+        // Форма перечитается из фактического состояния сервера.
+        // The form is re-read from the real server state.
+        settingsDirty = false;
+        updateSaveBar();
         if (!res || res.ok === false) {
           // Часть полей могла примениться: показываем фактическое состояние,
           // чтобы форма не расходилась с сервером.
@@ -1568,6 +1728,11 @@
           renderAll();
         }
         if (tg && tg.showAlert) tg.showAlert(t('settings_saved'));
+        loadState(true);
+      }).catch(() => {
+        settingsDirty = false;
+        updateSaveBar();
+        if (tg && tg.showAlert) tg.showAlert(t('settings_error'));
         loadState(true);
       });
     }
@@ -1656,8 +1821,19 @@
     // Свет — отдельный обработчик
     document.querySelector('[data-i18n="light_btn"]').addEventListener('click', toggleLight);
 
+    // Любая правка в настройках помечает форму «грязной»: опрос состояния
+    // перестаёт перезаписывать поля, пока пользователь не сохранит или не уйдёт.
+    // Any settings edit marks the form dirty: the state poll stops overwriting
+    // the fields until the user saves.
+    document.querySelectorAll('#tab-settings input, #tab-settings select').forEach(el => {
+      el.addEventListener('input', markSettingsDirty);
+      el.addEventListener('change', markSettingsDirty);
+    });
+
     // Инициализация
     applyI18n();
+    updateSortButtons();
+    updateSaveBar();
     loadState();
     setInterval(loadState, 5000);
     window.addEventListener('resize', () => {

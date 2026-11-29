@@ -11,7 +11,7 @@ try:
 except ImportError:  # Windows: блокировка второго экземпляра недоступна / no flock on Windows
     fcntl = None
 
-VERSION = "1.7.3"
+VERSION = "1.7.4"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -2507,6 +2507,19 @@ def _minimal_webapp_payload():
     }
 
 
+def _left_pct(left, total):
+    """Доля остатка ресурса в процентах (0..100).
+    Remaining resource as a percentage of the limit."""
+    try:
+        left = float(left)
+        total = float(total)
+    except (TypeError, ValueError):
+        return 0.0
+    if total <= 0:
+        return 0.0
+    return round(max(0.0, min(100.0, left * 100.0 / total)), 1)
+
+
 def _build_webapp_payload():
     st = load_state()
     ps_all = get_print_stats()
@@ -2604,6 +2617,22 @@ def _build_webapp_payload():
     depr = h_tot * float(cfg("depr_hour", st))
     ext = ps_all.get("extruder") or {}
     bed = ps_all.get("heater_bed") or {}
+    # Ресурс узлов в едином виде: сколько ОСТАЛОСЬ до замены.
+    # Node life in a single form: how much is LEFT before replacement.
+    maint_max = float(cfg("maint_hours", st))
+    maint_left = max(0.0, (st.get("last_maint_hours", 0) + maint_max) - h_tot)
+    nozzle_max = float(cfg("nozzle_meters", st))
+    nozzle_used = max(0.0, m_tot - st.get("nozzle_start_meters", m_tot))
+    nozzle_left = max(0.0, nozzle_max - nozzle_used)
+    filter_max = float(cfg("filter_hours", st))
+    filter_used = max(0.0, h_tot - st.get("filter_start_hours", h_tot))
+    filter_left = max(0.0, filter_max - filter_used)
+    ptfe_max = float(cfg("ptfe_meters", st))
+    ptfe_used = max(0.0, m_tot - st.get("ptfe_start_meters", m_tot))
+    ptfe_left = max(0.0, ptfe_max - ptfe_used)
+    cutter_max = int(cfg("cutter_cuts", st))
+    cutter_used = int(st.get("cutter_cuts", 0))
+    cutter_left = max(0, cutter_max - cutter_used)
     return {
         "version": VERSION,
         "has_cfs": HAS_CFS, "cfs_temp": cfs_temp, "cfs_hum": cfs_hum, "slots": slots_out,
@@ -2645,16 +2674,23 @@ def _build_webapp_payload():
             "bed_target": round(bed.get("target", 0) or 0)
         },
         "consumables": {
-            "maint_left_h": round(max(0.0, (st.get("last_maint_hours", 0) + float(cfg("maint_hours", st))) - h_tot), 1),
-            "maint_max_h": float(cfg("maint_hours", st)),
-            "nozzle_m": round(max(0.0, m_tot - st.get("nozzle_start_meters", m_tot)), 1), "nozzle_max": float(cfg("nozzle_meters", st)),
-            "filter_h": round(max(0.0, h_tot - st.get("filter_start_hours", h_tot)), 1), "filter_max": float(cfg("filter_hours", st)),
-            "ptfe_m": round(max(0.0, m_tot - st.get("ptfe_start_meters", m_tot)), 1), "ptfe_max": float(cfg("ptfe_meters", st)),
-            "cutter": st.get("cutter_cuts", 0), "cutter_max": int(cfg("cutter_cuts", st))
+            "maint_left_h": round(maint_left, 1), "maint_max_h": maint_max,
+            "maint_left": round(maint_left, 1), "maint_pct": _left_pct(maint_left, maint_max),
+            "nozzle_m": round(nozzle_used, 1), "nozzle_max": nozzle_max,
+            "nozzle_left": round(nozzle_left, 1), "nozzle_pct": _left_pct(nozzle_left, nozzle_max),
+            "filter_h": round(filter_used, 1), "filter_max": filter_max,
+            "filter_left": round(filter_left, 1), "filter_pct": _left_pct(filter_left, filter_max),
+            "ptfe_m": round(ptfe_used, 1), "ptfe_max": ptfe_max,
+            "ptfe_left": round(ptfe_left, 1), "ptfe_pct": _left_pct(ptfe_left, ptfe_max),
+            "cutter": cutter_used, "cutter_max": cutter_max,
+            "cutter_left": cutter_left, "cutter_pct": _left_pct(cutter_left, cutter_max)
         },
         "stats": {
             "hours": round(h_tot, 1), "meters": round(m_tot, 1), "spools_cnt": round(m_tot / M_PER_SPOOL, 1),
             "jobs": totals.get("total_jobs", 0),
+            # Панель ожидает часы: formatDuration() работает с часами.
+            # The panel expects hours: formatDuration() works with hours.
+            "longest_print": round(float(totals.get("longest_print", 0) or 0) / 3600.0, 2),
             "reliability": round((ok_all * 100.0 / hlen), 1) if hlen else 100.0,
             "h_7d": round(h_7d, 1), "h_30d": round(h_30d, 1),
             "fil_rub": round(fil_rub), "elec_rub": round(elec),
