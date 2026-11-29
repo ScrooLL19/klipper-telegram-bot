@@ -1612,6 +1612,14 @@
       return sp.full_weight || sp.full_g || DEFAULT_SPOOL_WEIGHT;
     }
 
+    // Цвет для CSS: в состоянии hex хранится без «#», в payload слотов — с ним.
+    // CSS colour: the state keeps hex without "#", the slot payload with it.
+    function cssHex(value, fallback) {
+      const h = String(value || '').trim();
+      if (!h) return fallback || '#808080';
+      return h.charAt(0) === '#' ? h : '#' + h;
+    }
+
     function getSpoolProgressColor(pct) {
       if (pct > 60) return 'green';
       if (pct > 25) return 'yellow';
@@ -1644,7 +1652,7 @@
           const colorClass = getSpoolProgressColor(pct);
           return `
           <div class="slot-row">
-            <div class="slot-color" style="background:${s.hex}"></div>
+            <div class="slot-color" style="background:${cssHex(s.hex)}"></div>
             <div class="slot-info" style="flex:1">
               <div class="name">Slot ${s.slot} ${s.active ? '⭐' : ''}</div>
               <div class="sub">${s.mat} · ${s.color_name}${s.cfs_note ? ` <span style="opacity:.6">(CFS: ${s.cfs_note})</span>` : ''}</div>
@@ -1676,7 +1684,7 @@
           const fullW = getSpoolFullWeight(sp);
           const pct = sp.rem_g > 0 ? Math.min(100, (sp.rem_g / fullW) * 100) : 0;
           const colorClass = getSpoolProgressColor(pct);
-          activeDiv.innerHTML = '<div class="slot-row"><div class="slot-color" style="background:' + (sp.hex || '#808080') + '"></div><div class="slot-info" style="flex:1"><div class="name">#' + sp.id + ' ' + sp.mat + ' ' + sp.name + '</div><div class="sub">' + sp.rem_g + ' ' + t('g_left') + ' / ' + fullW + ' ' + t('g_full') + '</div><div class="progress-bar" style="margin:4px 0 0 0"><div class="progress-fill ' + colorClass + '" style="width:' + pct + '%"></div></div></div><div class="slot-info" style="text-align:right;min-width:70px"><button class="btn btn-sm" style="padding:4px 8px" onclick="openSlotModal(\'SINGLE\')">✏️ ' + t('slot_refine') + '</button></div></div>';
+          activeDiv.innerHTML = '<div class="slot-row"><div class="slot-color" style="background:' + cssHex(sp.hex) + '"></div><div class="slot-info" style="flex:1"><div class="name">#' + sp.id + ' ' + sp.mat + ' ' + sp.name + '</div><div class="sub">' + sp.rem_g + ' ' + t('g_left') + ' / ' + fullW + ' ' + t('g_full') + '</div><div class="progress-bar" style="margin:4px 0 0 0"><div class="progress-fill ' + colorClass + '" style="width:' + pct + '%"></div></div></div><div class="slot-info" style="text-align:right;min-width:70px"><button class="btn btn-sm" style="padding:4px 8px" onclick="openSlotModal(\'SINGLE\')">✏️ ' + t('slot_refine') + '</button></div></div>';
         } else {
           activeDiv.innerHTML = '<div class="empty-state">' + t('not_assigned') + '</div>';
         }
@@ -1705,7 +1713,7 @@
           const fullW = getSpoolFullWeight(s);
           const pct = s.rem_g > 0 ? Math.min(100, (s.rem_g / fullW) * 100) : 0;
           const colorClass = getSpoolProgressColor(pct);
-          const hex = s.hex || '#808080';
+          const hex = cssHex(s.hex);
           const slotLetter = slotBySpool[s.id];
           const slotBadge = slotLetter
             ? `<span class="slot-badge">${t('slot_word')} ${slotLetter}</span>`
@@ -1825,7 +1833,7 @@
       rows.sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
       box.innerHTML = rows.map(s => `
         <div class="slot-row" style="cursor:pointer" onclick="assignSlot(${s.id})">
-          <div class="slot-color" style="background:${s.hex || '#808080'}"></div>
+          <div class="slot-color" style="background:${cssHex(s.hex)}"></div>
           <div class="slot-info" style="flex:1">
             <div class="name">#${s.id} ${s.mat} ${s.name || ''} ${s.id === current ? '✅' : ''}</div>
             <div class="sub">${s.rem_g} ${t('g_left')}</div>

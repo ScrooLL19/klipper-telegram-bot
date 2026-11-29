@@ -421,6 +421,12 @@ def check_features():
         fail("spool colour / waste undo", ", ".join(b23))
     else:
         ok("spool colour sync + waste undo")
+    # 1.7.16: цвет для CSS нормализуется: в состоянии hex без «#», в слотах с ним.
+    # 1.7.16: CSS colours are normalized: state hex has no "#", slot hex does.
+    if "function cssHex(" not in html or "cssHex(s.hex)" not in html:
+        fail("css colour normalization", "cssHex helper is missing or unused")
+    else:
+        ok("css colour normalization (state hex without #)")
 
 
 def check_line_endings():
