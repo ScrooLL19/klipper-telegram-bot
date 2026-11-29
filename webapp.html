@@ -381,6 +381,14 @@
       margin-top: 4px;
     }
     .save-bar .btn { width: 100%; box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
+    /* Мелкая поясняющая строка внутри карточки.
+       Small explanatory line inside a card. */
+    .hint {
+      font-size: 11px;
+      color: #8b95a5;
+      margin-top: 8px;
+      line-height: 1.4;
+    }
     .save-bar.dirty .btn { box-shadow: 0 0 0 2px #ffcd3c, 0 6px 18px rgba(0, 0, 0, .45); }
     /* Запас снизу, чтобы sticky-кнопка не перекрывала последнюю карточку.
        Bottom room so the sticky button never covers the last card. */
@@ -459,12 +467,6 @@
   <!-- Вкладка: Катушки -->
   <div id="tab-spools" class="tab">
     <div class="card">
-      <div class="title" style="margin:0" data-i18n="spools_title">🧵 Учёт склада катушек</div>
-      <div class="desc" data-i18n="spools_desc">Автоматически списывает пластик и следит за остатками</div>
-      <div class="desc" style="margin-top:6px" data-i18n="spools_config_hint">Включается и выключается в config.ini → [advanced] spool_tracking</div>
-    </div>
-
-    <div class="card">
       <div class="title" data-i18n="cfs_slots">📦 Слоты CFS</div>
       <div id="cfs-slots"></div>
     </div>
@@ -482,6 +484,7 @@
       </div>
       <div id="spool-list"></div>
       <button class="btn btn-primary" style="width:100%;margin-top:10px" onclick="openSpoolModal()" data-i18n="spool_add">➕ Добавить</button>
+      <div class="hint" data-i18n="spools_config_hint">Учёт включается в config.ini → [advanced] spool_tracking</div>
     </div>
   </div>
 
@@ -733,7 +736,7 @@
         "spools_title": "🧵 Учёт склада катушек",
         "spools_toggle": "Вкл",
         "spools_desc": "Автоматически списывает пластик и следит за остатками",
-        "spools_config_hint": "Включается и выключается в config.ini → [advanced] spool_tracking",
+        "spools_config_hint": "Учёт включается в config.ini → [advanced] spool_tracking",
         "offline_hint": "Нет связи с принтером — данные могут быть устаревшими",
         "cfs_slots": "📦 Слоты CFS",
         "active_spool": "🧵 Активная катушка",
@@ -874,7 +877,7 @@
         "spools_title": "🧵 Spool tracking",
         "spools_toggle": "On",
         "spools_desc": "Automatically deducts filament and tracks remaining weight",
-        "spools_config_hint": "Enabled and disabled in config.ini → [advanced] spool_tracking",
+        "spools_config_hint": "Tracking is set in config.ini → [advanced] spool_tracking",
         "offline_hint": "No connection to the printer — the data may be stale",
         "cfs_slots": "📦 CFS slots",
         "active_spool": "🧵 Active spool",
