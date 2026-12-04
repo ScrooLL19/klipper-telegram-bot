@@ -11,7 +11,7 @@ try:
 except ImportError:  # Windows: блокировка второго экземпляра недоступна / no flock on Windows
     fcntl = None
 
-VERSION = "1.7.16"
+VERSION = "1.7.17"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -1129,50 +1129,79 @@ def get_gcode_slot_weights(filename, meta=None):
     return result
 
 
-def _read_gcode_slot_weights(filename, meta=None):
-    total_w = float((meta or {}).get("filament_weight_total") or 0)
-    if meta:
-        raw_w = str(meta.get("filament_weight") or meta.get("filament_weights") or "")
-        if "," in raw_w or ";" in raw_w:
-            sep = "," if "," in raw_w else ";"
-            res = []
-            for p in raw_w.split(sep):
-                try: res.append(float(p.strip().rstrip("gг ")))
-                except Exception: res.append(0.0)
-            if sum(res) > 0: return res[:4]
-    if not filename or not GCODES_DIR: return []
-    p = os.path.join(GCODES_DIR, filename)
-    if os.path.isfile(p):
+def _parse_weight_list(raw):
+    """Разбирает веса из строки/списка (запятая или точка с запятой).
+    Parses weights from a string/list (comma or semicolon separated)."""
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        parts = list(raw)
+    else:
+        s = str(raw).strip().strip("[]()")
+        if not s:
+            return []
+        sep = "," if "," in s else (";" if ";" in s else None)
+        parts = s.split(sep) if sep else [s]
+    res = []
+    for part in parts:
         try:
-            with open(p, "rb") as f:
-                head = f.read(32768).decode("utf-8", errors="ignore")
-                f.seek(0, os.SEEK_END)
-                f.seek(max(0, f.tell() - 24576))
-                tail = f.read().decode("utf-8", errors="ignore")
-            for line in reversed(tail.splitlines()):
-                if "filament used [g]" in line and "=" in line:
-                    vals_str = line.split("=", 1).pop()
-                    sep = "," if "," in vals_str else ";"
-                    res = []
-                    for item in vals_str.split(sep):
-                        try: res.append(float(item.strip().rstrip("gг ")))
-                        except Exception: res.append(0.0)
-                    if len(res) > 1 and sum(res) > 0:
-                        return res[:4]
-                    if len(res) == 1 and sum(res) > 0:
-                        total_w = sum(res)
-                        found_tools = set()
-                        for line in head.splitlines():
-                            cmd = line.split(";", 1).pop(0).strip()
-                            if cmd in ("T0", "T1", "T2", "T3"):
-                                found_tools.add(int(cmd[1:]))
-                        if len(found_tools) == 1:
-                            idx = found_tools.pop()
-                            res = [0.0, 0.0, 0.0, 0.0]
-                            res[idx] = total_w if total_w > 0 else 1.0
-                            return res
+            res.append(float(str(part).strip().rstrip("gг ").strip()))
         except Exception:
-            pass
+            res.append(0.0)
+    return res
+
+
+def _read_gcode_slot_weights(filename, meta=None):
+    """Вес по инструментам (T0..T3) для многоцветной печати.
+    Per-tool weights (T0..T3) for multi-colour prints."""
+    if meta:
+        # Metadata может отдать список ([g, g, ...]) или строку "g, g".
+        # Metadata may return a list ([g, g, ...]) or a string "g, g".
+        res = _parse_weight_list(meta.get("filament_weights") or meta.get("filament_weight"))
+        if len(res) > 1 and sum(res) > 0:
+            return res[:4]
+    if not filename or not GCODES_DIR:
+        return []
+    p = os.path.join(GCODES_DIR, filename)
+    if not os.path.isfile(p):
+        return []
+    try:
+        with open(p, "rb") as f:
+            head = f.read(65536).decode("utf-8", errors="ignore")
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 32768))
+            tail = f.read().decode("utf-8", errors="ignore")
+        # Берём строку с наибольшим числом значений; суммарную строку
+        # "; total filament used [g]" пропускаем — она тоже содержит маркер.
+        # Pick the line with the most values; skip the "; total filament used [g]"
+        # line because it contains the same marker.
+        best = []
+        for line in tail.splitlines():
+            low = line.lower()
+            if "filament used [g]" not in low or "=" not in line:
+                continue
+            if "total" in line.split("=", 1)[0].lower():
+                continue
+            res = _parse_weight_list(line.split("=", 1)[1])
+            if sum(res) > 0 and len(res) > len(best):
+                best = res
+        if len(best) > 1:
+            return best[:4]
+        if len(best) == 1:
+            # Одно значение: определяем инструмент по T-командам в начале файла.
+            # A single value: derive the tool from T commands in the header.
+            found_tools = set()
+            for line in head.splitlines():
+                cmd = line.split(";", 1)[0].strip()
+                if cmd in ("T0", "T1", "T2", "T3"):
+                    found_tools.add(int(cmd[1:]))
+            if len(found_tools) == 1:
+                idx = found_tools.pop()
+                out = [0.0, 0.0, 0.0, 0.0]
+                out[idx] = best[0]
+                return out
+    except Exception:
+        pass
     return []
 
 def get_history_totals():
@@ -1482,6 +1511,8 @@ def get_cfs_slots():
         return {}, "A", "?", "?"
 
 def get_used_slots(filename, meta, slots, active_let, total_w=0):
+    """Слоты, задействованные в печати, с весом по каждому.
+    Slots used by the print, with the weight for each one."""
     if not HAS_CFS:
         return [("SINGLE", total_w)]
     weights = get_gcode_slot_weights(filename, meta)
@@ -1489,7 +1520,11 @@ def get_used_slots(filename, meta, slots, active_let, total_w=0):
     letters = ("A", "B", "C", "D")
     if len(weights) > 1 and sum(weights) > 0:
         for idx, wg in enumerate(weights):
-            if wg > 0.05 and idx < 4 and letters[idx] in slots:
+            if wg > 0.05 and idx < 4:
+                # Не теряем цвет, если слот сейчас не виден в CFS: иначе
+                # многоцветная печать спишется целиком с одной катушки.
+                # Never drop a colour just because the slot is not in CFS:
+                # otherwise a multi-colour print is charged to a single spool.
                 used.append((letters[idx], wg))
     if not used and active_let in slots:
         used.append((active_let, total_w))
@@ -1925,9 +1960,10 @@ def process_completed_job(fname, meta, print_dur, used_mm, send_video=True):
         lines.append(t("filament_used", w) + flush_txt)
     if spool_notes: lines.append(spool_notes)
     if direct > 0:
+        # Амортизацию в чат не выводим — она остаётся только в Mini App.
+        # Depreciation is not shown in the chat — it lives in the Mini App only.
         lines.extend(["", t("actual_cost"),
-            t("cost_direct", money(direct), money(elec)),
-            t("cost_depr", money(full), money(depr))])
+            t("cost_direct", money(direct), money(elec))])
     totals = get_history_totals()
     if totals: lines.extend(["", format_consumables()])
     if send_video:
@@ -2405,12 +2441,14 @@ def build_archive(history, limit=ARCHIVE_LIMIT):
         try:
             grams = (used_mm / 1000.0) * density_for(meta, fname) if used_mm > 0 else 0.0
             # Только фактический расход: иначе при 0 г в архив попадает
-            # стоимость всей модели из метаданных.
+            # стоимость всей модели из метаданных. Стоимость храним с
+            # амортизацией — так же, как в карточке текущей печати.
             # Actual usage only: otherwise a 0 g job gets the whole-model cost
-            # from the metadata.
-            _, direct, _, _, _ = calc_costs(meta, dur, used_mm, allow_estimate=False)
+            # from the metadata. The cost includes depreciation, matching the
+            # current-print card.
+            _, direct, full, _, _ = calc_costs(meta, dur, used_mm, allow_estimate=False)
         except Exception:
-            grams, direct = 0.0, 0.0
+            grams, direct, full = 0.0, 0.0, 0.0
         rows.append({
             "name": _job_display_name(fname),
             "file": fname,
@@ -2418,7 +2456,7 @@ def build_archive(history, limit=ARCHIVE_LIMIT):
             "ts": int(ts),
             "duration": int(dur),
             "grams": round(grams, 1),
-            "cost": round(direct),
+            "cost": round(full),
         })
     rows.sort(key=lambda x: x["ts"], reverse=True)
     counts = {}
@@ -3965,15 +4003,25 @@ class WebAppHandler(BaseHTTPRequestHandler):
                     return 0
             best = max(thumbs, key=_area)
             thumb = str(best.get("relative_path") or "")
+        est = int(meta.get("estimated_time") or 0)
+        try:
+            _, model_direct, model_full, _, model_depr = calc_costs(meta, est)
+        except Exception:
+            model_direct, model_full, model_depr = 0.0, 0.0, 0.0
         self._send_json(200, {
             "ok": True,
             "file": fname,
             "name": _job_display_name(fname),
             "thumb": thumb,
-            "estimated_time": int(meta.get("estimated_time") or 0),
+            "estimated_time": est,
             "filament_weight": round(float(meta.get("filament_weight_total") or 0), 1),
             "layer_height": meta.get("layer_height") or 0,
             "slicer": str(meta.get("slicer") or ""),
+            # Оценка стоимости с амортизацией для карточки модели.
+            # Estimated cost with depreciation for the model card.
+            "direct_cost": round(model_direct),
+            "depr": round(model_depr),
+            "full_cost": round(model_full),
         })
 
     def _handle_thumb(self, params):
@@ -4375,9 +4423,10 @@ while True:
                     if part_g > 0 and rem_g < part_g:
                         lines.append(t("low_filament", part_g - rem_g))
             if direct > 0:
+                # Только прямые расходы: амортизация остаётся в Mini App.
+                # Direct costs only: depreciation stays in the Mini App.
                 lines.extend(["", t("cost_title"),
-                    t("cost_direct", money(direct), money(elec)),
-                    t("cost_depr", money(full), money(depr))])
+                    t("cost_direct", money(direct), money(elec))])
             start_kb = {"inline_keyboard": MAIN_KB["inline_keyboard"] + extra_btns} if extra_btns else MAIN_KB
             send_thumbnail(meta, "\n".join(lines), start_kb)
             # Предполётный аудит: молчит, если рисков нет.

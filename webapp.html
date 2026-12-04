@@ -585,6 +585,7 @@
         <div style="flex:1;min-width:0">
           <div id="job-name" style="font-weight:600;word-break:break-word;margin-bottom:4px"></div>
           <div id="job-cost" style="font-size:12px;color:#8b95a5;margin-bottom:2px"></div>
+          <div id="job-depr" style="font-size:12px;color:#8b95a5;margin-bottom:2px"></div>
           <div id="job-plan" style="font-size:12px;color:#8b95a5;margin-bottom:2px"></div>
           <div id="job-eta" style="font-size:12px;color:#8b95a5"></div>
         </div>
@@ -608,6 +609,7 @@
     <div class="card">
       <div class="title">
         <span data-i18n="spool_inventory">🗄 Склад катушек</span>
+        <span id="spool-count" style="font-size:13px;color:#8b95a5;font-weight:400"></span>
         <div class="title-actions">
           <button class="btn btn-sm btn-primary" onclick="openSpoolModal()" data-i18n="spool_add">➕ Добавить</button>
         </div>
@@ -1050,6 +1052,7 @@
         "unit_spool": "кат.",
         "job_title": "🧾 Текущая печать",
         "job_cost": "Потрачено: {0} из {1}",
+        "job_depr": "💰 С амортизацией: {0} (аморт. ~{1})",
         "job_plan": "План: {0}",
         "job_eta": "Окончание: {0}",
         "pf_low": "Слот {0}: не хватает {1} г (остаток {2} г). {3}",
@@ -1078,6 +1081,7 @@
         "model_error": "Не удалось загрузить модель",
         "model_est": "Оценка печати: {0}",
         "model_weight": "Пластик: {0} г",
+        "model_depr": "💰 Стоимость с амортизацией: {0} (аморт. ~{1})",
         "model_layer": "Слой: {0} мм",
         "model_slicer": "Слайсер: {0}",
         "archive_repeat": "×{0}",
@@ -1231,6 +1235,7 @@
         "unit_spool": "spools",
         "job_title": "🧾 Current print",
         "job_cost": "Spent: {0} of {1}",
+        "job_depr": "💰 With depreciation: {0} (depr. ~{1})",
         "job_plan": "Plan: {0}",
         "job_eta": "Finishes: {0}",
         "pf_low": "Slot {0}: {1} g short ({2} g left). {3}",
@@ -1259,6 +1264,7 @@
         "model_error": "Could not load the model",
         "model_est": "Estimated print: {0}",
         "model_weight": "Filament: {0} g",
+        "model_depr": "💰 Cost with depreciation: {0} (depr. ~{1})",
         "model_layer": "Layer: {0} mm",
         "model_slicer": "Slicer: {0}",
         "archive_repeat": "×{0}",
@@ -1633,6 +1639,10 @@
       const slots = STATE.slots || [];
       const spools = STATE.spools || [];
       const singleId = STATE.single_spool_id;
+      // Счётчик катушек на складе (только с остатком > 0).
+      // In-stock spool counter (remaining weight > 0 only).
+      const countEl = document.getElementById('spool-count');
+      if (countEl) countEl.textContent = spools.length ? ` (${spools.length})` : '';
       const cfsCard = document.getElementById('cfs-card');
       const activeCard = document.getElementById('active-spool-card');
       // Без CFS карточка слотов не нужна; при CFS активная катушка уже видна
@@ -2156,7 +2166,11 @@
       document.getElementById('job-name').textContent = job.name || '';
       const planned = (job.cost && job.cost.planned) ? job.cost.planned.total : 0;
       const spent = (job.cost && job.cost.spent) ? job.cost.spent.total : 0;
+      const depr = (job.cost && job.cost.planned) ? (job.cost.planned.depr || 0) : 0;
       document.getElementById('job-cost').textContent = tf('job_cost', money(spent), money(planned));
+      // Амортизацию показываем явно: в чат её больше не выводим.
+      // Depreciation is shown explicitly: it is no longer sent to the chat.
+      document.getElementById('job-depr').textContent = depr > 0 ? tf('job_depr', money(planned), money(depr)) : '';
       const plan = (job.plan_g || [])
         .map(p => `${p.slot}: ${p.g} ${t('unit_g')}${p.mat ? ' ' + p.mat : ''}`)
         .join(' · ');
@@ -2252,6 +2266,9 @@
         const rows = [];
         if (res.estimated_time) rows.push(tf('model_est', formatSeconds(res.estimated_time)));
         if (res.filament_weight) rows.push(tf('model_weight', res.filament_weight));
+        // Стоимость с амортизацией — как в архиве и текущей печати.
+        // Cost with depreciation — matching the archive and the current print.
+        if (res.full_cost) rows.push(tf('model_depr', money(res.full_cost), money(res.depr || 0)));
         if (res.layer_height) rows.push(tf('model_layer', res.layer_height));
         if (res.slicer) rows.push(tf('model_slicer', res.slicer));
         metaBox.innerHTML = rows.map(r =>
