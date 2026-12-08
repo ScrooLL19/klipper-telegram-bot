@@ -3,12 +3,12 @@
   "min_version": "1.0.0",
   "files": {
     "printer_tg_bot.py": {
-      "sha256": "cf375861289f6501d752a89ba2522fe324617bdcdb78e0d8874bf0bf8f12a785",
-      "size": 219269
+      "sha256": "203483d603aa83997ecef3dfcc8ce0b0101f0a2921a7b816387d38c18f76e8b4",
+      "size": 233029
     },
     "webapp.html": {
-      "sha256": "981737d9a8ab5547bf825a334073bed435a8203581e9a92863e1824f759217af",
-      "size": 123918
+      "sha256": "f67ce3cf4066969b4e6887e3d4b24446783558e36d25bcee6ee34c19548ccbe1",
+      "size": 125538
     }
   }
 }

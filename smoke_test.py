@@ -260,6 +260,14 @@ def check_features():
         fail("webapp new blocks", ", ".join(absent))
     else:
         ok("webapp new blocks (job, archive, efficiency, forecast)")
+    # Карточка «Текущая печать» не дублирует стоимость: остаётся одна строка
+    # «потрачено из плана», без отдельной строки про амортизацию.
+    # The current-print card must not duplicate cost: keep the single
+    # "spent of planned" line and drop the separate depreciation line.
+    if "job_depr" in html or "job-depr" in html:
+        fail("current print cost not duplicated", "depr line still present")
+    else:
+        ok("current print shows a single cost line")
     # Причина паузы и отчёт о возобновлении печати.
     # Pause reason and the resume report.
     pause_need = ("def get_pause_reason", "pause_started_at", "print_resumed", "pause_lasted")
@@ -388,15 +396,17 @@ def check_features():
         fail("settings improvements", ", ".join(b21))
     else:
         ok("settings: sections, autosave on change, update progress")
-    # 1.7.14: слот показывает уточнённую катушку, привязка живёт по spool_id,
+    # 1.7.14: слот показывает уточнённую катушку, привязка живёт по spool_id и
+    # снимается, когда сенсор CFS меняет цвет (катушку заменили);
     # архив не оценивает расход и различает статусы.
-    # 1.7.14: the slot shows the assigned spool, the binding lives by spool_id,
+    # 1.7.14: the slot shows the assigned spool; the binding lives by spool_id
+    # and resets when the CFS sensor colour changes (the spool was swapped);
     # the archive never estimates usage and splits statuses.
     b22 = []
     if "cfs_note" not in py or "cfs_note" not in html:
         b22.append("cfs_note")
-    if 'ov.get("hex") == hx' in py:
-        b22.append("override still tied to sensor hex")
+    if "def _slot_override_stale" not in py or "prune_stale_slot_overrides" not in py:
+        b22.append("stale slot override reset")
     if "calc_costs(meta, dur, used_mm, allow_estimate=False)" not in py:
         b22.append("archive cost estimate")
     b22 += [n for n in ("archiveIcon", "archive_current", "archive_rows") if n not in html and n not in py]
@@ -427,6 +437,65 @@ def check_features():
         fail("css colour normalization", "cssHex helper is missing or unused")
     else:
         ok("css colour normalization (state hex without #)")
+
+
+def check_slot_override():
+    """Уточнение слота снимается только когда сенсор CFS сменил цвет.
+    A slot refinement is dropped only when the CFS sensor colour changed."""
+    tree = ast.parse(read("printer_tg_bot.py"))
+    wanted = {"_norm_hex", "_slot_override_stale"}
+    fns = [node for node in tree.body
+           if isinstance(node, ast.FunctionDef) and node.name in wanted]
+    if len(fns) != 2:
+        fail("slot override staleness", "helper functions not found")
+        return
+    module = ast.Module(body=fns, type_ignores=[])
+    namespace = {}
+    exec(compile(module, "printer_tg_bot.py", "exec"), namespace)
+    stale = namespace["_slot_override_stale"]
+    cases = [
+        ({"hex": "1a1a1a"}, "1a1a1a", False),    # sensor unchanged -> keep
+        ({"hex": "#1A1A1A"}, "1a1a1a", False),   # formatting only -> keep
+        ({"hex": "1a1a1a"}, "ff0000", True),     # new colour -> reset
+        ({"hex": ""}, "ff0000", False),          # legacy, no snapshot -> keep
+        ({}, "ff0000", False),                   # legacy -> keep
+        ({"hex": "1a1a1a"}, "", False),          # no current sensor -> keep
+    ]
+    bad = [(ov, cur) for ov, cur, exp in cases if stale(ov, cur) != exp]
+    if bad:
+        fail("slot override staleness", "wrong result for %s" % bad)
+    else:
+        ok("slot override resets on sensor colour change")
+
+
+def check_low_filament_notify():
+    """Уведомление о низком пластике: настраиваемый порог, кнопки, i18n.
+    Low-filament notification: configurable threshold, buttons, i18n."""
+    py = read("printer_tg_bot.py")
+    html = read("webapp.html")
+    missing = [n for n in ("def check_low_filament", "lf_refill_", "lf_new_",
+                           "filament_low_g", '"low_filament_warned"')
+               if n not in py]
+    if "check_low_filament()" not in py:
+        missing.append("check_low_filament call")
+    missing += [n for n in ("inp-low-filament", "filament_low") if n not in html]
+    # Мини-апп: кнопка клонирования катушки и индикатор низкого остатка.
+    # Mini app: spool clone button and low-remainder indicator.
+    missing += [n for n in ("cloneSpool", "isLowSpool", "low-badge") if n not in html]
+    # Ключи уведомления должны быть и в RU, и в EN.
+    # The notification keys must exist in both RU and EN.
+    for key in ("low_filament_title", "low_filament_slot", "low_filament_single",
+                "lf_btn_refill", "lf_btn_new", "lf_refill_prompt",
+                "lf_new_prompt", "lf_refilled"):
+        if py.count('"%s"' % key) < 2:
+            missing.append("i18n %s" % key)
+    for key in ("spool_clone", "low_badge"):
+        if html.count('"%s"' % key) < 2:
+            missing.append("webapp i18n %s" % key)
+    if missing:
+        fail("low-filament notification", ", ".join(missing))
+    else:
+        ok("low-filament notification (threshold + buttons)")
 
 
 def check_line_endings():
@@ -506,6 +575,8 @@ def main():
     check_webapp()
     check_currency()
     check_features()
+    check_slot_override()
+    check_low_filament_notify()
     check_paths()
     check_line_endings()
     check_shell()

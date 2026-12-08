@@ -97,6 +97,16 @@
       font-size: 11px;
       font-weight: 600;
     }
+    .low-badge {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 1px 6px;
+      border-radius: 6px;
+      background: rgba(226, 85, 85, .25);
+      color: #ff9d9d;
+      font-size: 11px;
+      font-weight: 600;
+    }
     .btn-primary { background: #4a90e2; }
     .btn-primary:active { background: #3a7bd5; }
     .btn-danger { background: #e25555; }
@@ -585,7 +595,6 @@
         <div style="flex:1;min-width:0">
           <div id="job-name" style="font-weight:600;word-break:break-word;margin-bottom:4px"></div>
           <div id="job-cost" style="font-size:12px;color:#8b95a5;margin-bottom:2px"></div>
-          <div id="job-depr" style="font-size:12px;color:#8b95a5;margin-bottom:2px"></div>
           <div id="job-plan" style="font-size:12px;color:#8b95a5;margin-bottom:2px"></div>
           <div id="job-eta" style="font-size:12px;color:#8b95a5"></div>
         </div>
@@ -756,6 +765,10 @@
       <div class="input-row">
         <label data-i18n="cfs_humidity">Порог влажности CFS (%)</label>
         <input type="number" id="inp-humidity">
+      </div>
+      <div class="input-row">
+        <label data-i18n="filament_low">Порог остатка пластика (г)</label>
+        <input type="number" id="inp-low-filament">
       </div>
       <div class="input-row">
         <label data-i18n="timezone">Часовой пояс (UTC+)</label>
@@ -969,6 +982,9 @@
         "ptfe_limit": "Ресурс PTFE (м)",
         "cutter_limit": "Ресурс ножа (резов)",
         "cfs_humidity": "Порог влажности CFS (%)",
+        "filament_low": "Порог остатка пластика (г)",
+        "spool_clone": "🧵 Ещё такая же",
+        "low_badge": "⚠️ мало",
         "timezone": "Часовой пояс (UTC+)",
         "digest_hour": "Час дайджеста (Вс)",
         "save_settings": "💾 Сохранить настройки",
@@ -1052,7 +1068,6 @@
         "unit_spool": "кат.",
         "job_title": "🧾 Текущая печать",
         "job_cost": "Потрачено: {0} из {1}",
-        "job_depr": "💰 С амортизацией: {0} (аморт. ~{1})",
         "job_plan": "План: {0}",
         "job_eta": "Окончание: {0}",
         "pf_low": "Слот {0}: не хватает {1} г (остаток {2} г). {3}",
@@ -1152,6 +1167,9 @@
         "ptfe_limit": "PTFE tube life (m)",
         "cutter_limit": "Cutter blade (cuts)",
         "cfs_humidity": "CFS humidity threshold (%)",
+        "filament_low": "Low-filament threshold (g)",
+        "spool_clone": "🧵 Another spool",
+        "low_badge": "⚠️ low",
         "timezone": "Timezone (UTC+)",
         "digest_hour": "Digest hour (Sun)",
         "save_settings": "💾 Save settings",
@@ -1235,7 +1253,6 @@
         "unit_spool": "spools",
         "job_title": "🧾 Current print",
         "job_cost": "Spent: {0} of {1}",
-        "job_depr": "💰 With depreciation: {0} (depr. ~{1})",
         "job_plan": "Plan: {0}",
         "job_eta": "Finishes: {0}",
         "pf_low": "Slot {0}: {1} g short ({2} g left). {3}",
@@ -1618,6 +1635,20 @@
       return sp.full_weight || sp.full_g || DEFAULT_SPOOL_WEIGHT;
     }
 
+    // Порог низкого остатка из настроек панели (0 — индикатор выключен).
+    // Low-remainder threshold from panel settings (0 — indicator disabled).
+    function lowThreshold() {
+      const v = parseFloat((STATE && STATE.settings) ? STATE.settings.filament_low_g : 0);
+      return isFinite(v) ? v : 0;
+    }
+    function isLowSpool(sp) {
+      const th = lowThreshold();
+      return th > 0 && !!sp && sp.rem_g > 0 && sp.rem_g <= th;
+    }
+    function lowBadgeHtml(sp) {
+      return isLowSpool(sp) ? ` <span class="low-badge">${t('low_badge')}</span>` : '';
+    }
+
     // Цвет для CSS: в состоянии hex хранится без «#», в payload слотов — с ним.
     // CSS colour: the state keeps hex without "#", the slot payload with it.
     function cssHex(value, fallback) {
@@ -1669,7 +1700,7 @@
               <div class="progress-bar" style="margin:4px 0 0 0"><div class="progress-fill ${colorClass}" style="width:${pct}%"></div></div>
             </div>
             <div class="slot-info" style="text-align:right;min-width:70px">
-              <div class="name">${s.rem_g} ${t('g_left')}</div>
+              <div class="name">${s.rem_g} ${t('g_left')}${lowBadgeHtml(s)}</div>
               <div class="sub">${s.spool_title}</div>
               <button class="btn btn-sm" style="margin-top:6px;padding:4px 8px" onclick="openSlotModal('${s.slot}')">✏️ ${t('slot_refine')}</button>
             </div>
@@ -1694,7 +1725,7 @@
           const fullW = getSpoolFullWeight(sp);
           const pct = sp.rem_g > 0 ? Math.min(100, (sp.rem_g / fullW) * 100) : 0;
           const colorClass = getSpoolProgressColor(pct);
-          activeDiv.innerHTML = '<div class="slot-row"><div class="slot-color" style="background:' + cssHex(sp.hex) + '"></div><div class="slot-info" style="flex:1"><div class="name">#' + sp.id + ' ' + sp.mat + ' ' + sp.name + '</div><div class="sub">' + sp.rem_g + ' ' + t('g_left') + ' / ' + fullW + ' ' + t('g_full') + '</div><div class="progress-bar" style="margin:4px 0 0 0"><div class="progress-fill ' + colorClass + '" style="width:' + pct + '%"></div></div></div><div class="slot-info" style="text-align:right;min-width:70px"><button class="btn btn-sm" style="padding:4px 8px" onclick="openSlotModal(\'SINGLE\')">✏️ ' + t('slot_refine') + '</button></div></div>';
+          activeDiv.innerHTML = '<div class="slot-row"><div class="slot-color" style="background:' + cssHex(sp.hex) + '"></div><div class="slot-info" style="flex:1"><div class="name">#' + sp.id + ' ' + sp.mat + ' ' + sp.name + '</div><div class="sub">' + sp.rem_g + ' ' + t('g_left') + ' / ' + fullW + ' ' + t('g_full') + lowBadgeHtml(sp) + '</div><div class="progress-bar" style="margin:4px 0 0 0"><div class="progress-fill ' + colorClass + '" style="width:' + pct + '%"></div></div></div><div class="slot-info" style="text-align:right;min-width:70px"><button class="btn btn-sm" style="padding:4px 8px" onclick="openSlotModal(\'SINGLE\')">✏️ ' + t('slot_refine') + '</button></div></div>';
         } else {
           activeDiv.innerHTML = '<div class="empty-state">' + t('not_assigned') + '</div>';
         }
@@ -1733,12 +1764,13 @@
             <div class="spool-header">
               <div class="slot-color" style="background:${hex};flex-shrink:0"></div>
               <div class="name">#${s.id} ${s.mat} ${s.name}</div>
-              <div class="weight">${s.rem_g} ${t('g_left')} / ${fullW} ${t('g_full')}${slotBadge}</div>
+              <div class="weight">${s.rem_g} ${t('g_left')} / ${fullW} ${t('g_full')}${slotBadge}${lowBadgeHtml(s)}</div>
             </div>
             <div class="progress-bar"><div class="progress-fill ${colorClass}" style="width:${pct}%"></div></div>
             <div class="spool-actions" style="margin-top:8px">
               <button class="btn btn-sm" onclick="deltaSpool(${s.id}, -10)">-10</button>
               <button class="btn btn-sm" onclick="deltaSpool(${s.id}, 10)">+10</button>
+              <button class="btn btn-sm" onclick="cloneSpool(${s.id})">${t('spool_clone')}</button>
               <button class="btn btn-sm" onclick="openEditSpool(${s.id})">${t('edit_spool')}</button>
               <button class="btn btn-sm btn-danger" onclick="deleteSpool(${s.id}, this)">${t('delete_spool')}</button>
             </div>
@@ -1947,23 +1979,33 @@
       if (segGross) segGross.classList.toggle('active', spoolMode === 'gross');
     }
 
-    function openSpoolModal() {
+    // tpl — необязательный шаблон для клонирования (материал/цвет/название).
+    // tpl — optional template to clone (material/colour/name).
+    function openSpoolModal(tpl) {
       editingSpoolId = null;
-      selectedMat = 'PLA';
-      selectedHex = '';
-      hexManual = false;
+      selectedMat = (tpl && tpl.mat) ? tpl.mat : 'PLA';
+      let hx = (tpl && tpl.hex) ? String(tpl.hex).replace('#', '').toLowerCase() : '';
+      if (tpl && !hx) hx = guessColorByName(tpl.name || '');
+      selectedHex = hx;
+      hexManual = !!hx;
       document.getElementById('sp-modal-title').textContent = t('modal_new_spool');
-      document.getElementById('sp-name').value = '';
+      document.getElementById('sp-name').value = (tpl && tpl.name) ? tpl.name : '';
       document.getElementById('sp-weight').value = '';
       document.getElementById('sp-gross').value = '';
-      document.getElementById('sp-full-weight').value = DEFAULT_SPOOL_WEIGHT;
-      document.getElementById('sp-tare').value = '';
-      document.querySelectorAll('#mat-chips .chip').forEach(c => c.classList.remove('active'));
-      const pla = document.querySelector('#mat-chips .chip[data-mat="PLA"]');
-      if (pla) pla.classList.add('active');
+      document.getElementById('sp-full-weight').value = tpl ? getSpoolFullWeight(tpl) : DEFAULT_SPOOL_WEIGHT;
+      document.getElementById('sp-tare').value = (tpl && tpl.tare) ? tpl.tare : '';
+      document.querySelectorAll('#mat-chips .chip').forEach(c => {
+        c.classList.toggle('active', c.getAttribute('data-mat') === selectedMat);
+      });
       setSpoolMode('net');
       renderColorPicker();
       document.getElementById('sp-modal').classList.add('active');
+    }
+
+    function cloneSpool(id) {
+      const sp = (STATE.spools || []).find(s => s.id === id);
+      if (!sp) return;
+      openSpoolModal(sp);
     }
 
     function openEditSpool(id) {
@@ -2166,11 +2208,7 @@
       document.getElementById('job-name').textContent = job.name || '';
       const planned = (job.cost && job.cost.planned) ? job.cost.planned.total : 0;
       const spent = (job.cost && job.cost.spent) ? job.cost.spent.total : 0;
-      const depr = (job.cost && job.cost.planned) ? (job.cost.planned.depr || 0) : 0;
       document.getElementById('job-cost').textContent = tf('job_cost', money(spent), money(planned));
-      // Амортизацию показываем явно: в чат её больше не выводим.
-      // Depreciation is shown explicitly: it is no longer sent to the chat.
-      document.getElementById('job-depr').textContent = depr > 0 ? tf('job_depr', money(planned), money(depr)) : '';
       const plan = (job.plan_g || [])
         .map(p => `${p.slot}: ${p.g} ${t('unit_g')}${p.mat ? ' ' + p.mat : ''}`)
         .join(' · ');
@@ -2513,6 +2551,7 @@
         document.getElementById('inp-ptfe').value = s.ptfe_meters || '';
         document.getElementById('inp-cutter').value = s.cutter_cuts || '';
         document.getElementById('inp-humidity').value = s.cfs_humidity || '';
+        document.getElementById('inp-low-filament').value = s.filament_low_g || '';
         document.getElementById('inp-tz').value = s.timezone_offset || '';
         document.getElementById('inp-digest').value = s.digest_hour || '';
         const curSel = document.getElementById('inp-currency');
@@ -2555,6 +2594,7 @@
         ptfe_meters: parseFloat(document.getElementById('inp-ptfe').value),
         cutter_cuts: parseInt(document.getElementById('inp-cutter').value),
         cfs_humidity: parseInt(document.getElementById('inp-humidity').value),
+        filament_low_g: parseFloat(document.getElementById('inp-low-filament').value),
         timezone_offset: parseInt(document.getElementById('inp-tz').value),
         digest_hour: parseInt(document.getElementById('inp-digest').value),
         currency: chosenCurrency,

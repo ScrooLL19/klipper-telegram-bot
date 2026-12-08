@@ -198,6 +198,15 @@ LANG = {
         "slot_refined": "✅ Слот %s уточнен",
         "slot_reset_done": "↩️ Слот %s: снова автоопределение",
         "spool_auto_btn": "🤖 Авто (по цвету CFS)",
+        "low_filament_title": "⚠️ <b>Заканчивается пластик!</b>",
+        "low_filament_slot": "📦 Слот %s%s: <b>%s</b>\n• Осталось: <b>~%.0f г</b> (порог: %.0f г)",
+        "low_filament_single": "📦 Катушка: <b>%s</b>\n• Осталось: <b>~%.0f г</b> (порог: %.0f г)",
+        "low_filament_hint": "Подготовьте замену катушки заранее.",
+        "lf_btn_refill": "➕ Долить вес",
+        "lf_btn_new": "🧵 Новая катушка",
+        "lf_refill_prompt": "✍️ <b>Долить вес</b>\nСколько граммов добавить к <b>%s</b>?\nНапример: <b>1000</b>",
+        "lf_new_prompt": "✍️ <b>Новая катушка</b>\nМатериал и цвет: <b>%s</b>\nОтправьте вес новой катушки (г), например: <b>1000</b>",
+        "lf_refilled": "✅ Добавлено <b>%.0f г</b> к <b>%s</b>. Остаток: <b>%.0f г</b>",
         "delete_prompt": "🗑 <b>Удаление катушки:</b>\nВыберите катушку из списка:",
         "delete_confirm": "⚠️ <b>Вы уверены, что хотите удалить катушку?</b>\n• <b>%s</b> (%.0f г)",
         "delete_yes": "✅ Да, удалить",
@@ -402,6 +411,15 @@ LANG = {
         "slot_refined": "✅ Slot %s refined",
         "slot_reset_done": "↩️ Slot %s: back to automatic",
         "spool_auto_btn": "🤖 Auto (CFS colour)",
+        "low_filament_title": "⚠️ <b>Filament running low!</b>",
+        "low_filament_slot": "📦 Slot %s%s: <b>%s</b>\n• Left: <b>~%.0f g</b> (threshold: %.0f g)",
+        "low_filament_single": "📦 Spool: <b>%s</b>\n• Left: <b>~%.0f g</b> (threshold: %.0f g)",
+        "low_filament_hint": "Prepare a spare spool in advance.",
+        "lf_btn_refill": "➕ Add weight",
+        "lf_btn_new": "🧵 New spool",
+        "lf_refill_prompt": "✍️ <b>Add weight</b>\nHow many grams to add to <b>%s</b>?\nFor example: <b>1000</b>",
+        "lf_new_prompt": "✍️ <b>New spool</b>\nMaterial and colour: <b>%s</b>\nSend the new spool weight (g), e.g. <b>1000</b>",
+        "lf_refilled": "✅ Added <b>%.0f g</b> to <b>%s</b>. Left: <b>%.0f g</b>",
         "delete_prompt": "🗑 <b>Delete spool:</b>\nSelect from list:",
         "delete_confirm": "⚠️ <b>Are you sure you want to delete this spool?</b>\n• <b>%s</b> (%.0f g)",
         "delete_yes": "✅ Yes, delete",
@@ -663,6 +681,10 @@ FILTER_LIMIT_HOURS = 500
 PTFE_LIMIT_METERS = 2500
 CUTTER_LIMIT_CUTS = 5000
 CFS_HUMIDITY_LIMIT = 25
+# Порог уведомления о низком остатке пластика (г). Настраивается в панели и
+# config.ini ([advanced] filament_low_g).
+# Low-filament notification threshold (g). Set in the panel and config.ini.
+FILAMENT_LOW_G = 100.0
 FILAMENT_PRICE_KG = 1200
 FILAMENT_PRICE_BY_TYPE = {
     "PLA": 1200, "PETG": 1000, "ABS": 1100, "ASA": 1300, "TPU": 1650,
@@ -734,6 +756,7 @@ if os.path.exists(SECRETS_FILE) or os.path.exists(CONFIG_FILE):
     if config.has_option("maintenance", "ptfe_limit_meters"): PTFE_LIMIT_METERS = config.getint("maintenance", "ptfe_limit_meters")
     if config.has_option("maintenance", "cutter_limit_cuts"): CUTTER_LIMIT_CUTS = config.getint("maintenance", "cutter_limit_cuts")
     if config.has_option("maintenance", "cfs_humidity_limit"): CFS_HUMIDITY_LIMIT = config.getint("maintenance", "cfs_humidity_limit")
+    if config.has_option("advanced", "filament_low_g"): FILAMENT_LOW_G = config.getfloat("advanced", "filament_low_g")
     if config.has_option("costs", "filament_price_default"): FILAMENT_PRICE_KG = config.getfloat("costs", "filament_price_default")
     if config.has_option("costs", "elec_price_kwh"): ELEC_PRICE_KWH = config.getfloat("costs", "elec_price_kwh")
     if config.has_option("costs", "printer_power_kw"): PRINTER_POWER_KW = config.getfloat("costs", "printer_power_kw")
@@ -833,6 +856,12 @@ last_update_id = 0
 pause_started_at = None
 awaiting_spool = False
 edit_spool_id = None
+# Режим правки веса: "add" — прибавить к остатку, иначе задать новый вес.
+# Weight-edit mode: "add" — add to the remainder, otherwise set a new weight.
+spool_edit_add = False
+# id катушки-шаблона для создания новой катушки того же цвета (или None).
+# Template spool id for creating a new spool of the same colour (or None).
+new_spool_from = None
 print_start_files = set()
 last_cam_fail_ts = 0.0
 
@@ -1274,6 +1303,7 @@ def cfg(key, st=None):
         "ptfe_meters": PTFE_LIMIT_METERS,
         "cutter_cuts": CUTTER_LIMIT_CUTS,
         "cfs_humidity": CFS_HUMIDITY_LIMIT,
+        "filament_low_g": FILAMENT_LOW_G,
         "elec_price": ELEC_PRICE_KWH,
         "power_kw": PRINTER_POWER_KW,
         "depr_hour": DEPRECIATION_PER_HOUR,
@@ -1552,6 +1582,120 @@ def check_cfs_humidity():
     except Exception:
         pass
 
+def prune_stale_slot_overrides():
+    """Снимает уточнения слотов, чей сенсорный цвет CFS изменился: катушку
+    заменили и на принтере выбрали новый цвет. Вызывается из цикла мониторинга,
+    чтобы изменение сохранялось в состояние даже без запущенной печати.
+    Drops slot refinements whose CFS sensor colour changed (the spool was
+    swapped and a new colour was picked). Called from the monitor loop so the
+    change is persisted even when nothing is printing."""
+    if not HAS_CFS:
+        return
+    slots, _, _, _ = get_cfs_slots()
+    if not slots:
+        return
+    ov_map = load_state().get("slot_overrides") or {}
+    stale = [let for let in ov_map
+             if let in slots and _slot_override_stale(ov_map.get(let), slots[let].get("hex"))]
+    if not stale:
+        return
+
+    def _apply(st):
+        ov = st.get("slot_overrides") or {}
+        for let in stale:
+            ov.pop(let, None)
+        st["slot_overrides"] = ov
+
+    mutate_state(_apply)
+    _invalidate_panel_cache()
+
+
+def check_low_filament():
+    """Уведомляет, когда остаток катушки в слоте CFS или одиночной падает до
+    порога. Проверка событийная: вызывается после списания, правки веса,
+    привязки катушки и при старте — без фонового опроса принтера.
+    Notifies when a slot or single spool drops to the low-filament threshold.
+    Event-driven: called after deduction, weight edits, slot binding and at
+    startup — no background printer polling."""
+    if not cfg("spool_tracking"):
+        return
+    try:
+        threshold = float(cfg("filament_low_g") or 0)
+    except (TypeError, ValueError):
+        threshold = 0.0
+    if threshold <= 0:
+        return
+    st = load_state()
+    entries = []  # (key, letter, spool)
+    active_let = ""
+    if HAS_CFS:
+        slots, active_let, _, _ = get_cfs_slots()
+        for let in ("A", "B", "C", "D"):
+            if let not in slots:
+                continue
+            sp = resolve_slot_spool(st, let, slots[let]["mat"], slots[let]["hex"],
+                                    auto_create=False)
+            if sp and 0 < (sp.get("rem_g") or 0) <= threshold:
+                entries.append(("slot:%s:%d" % (let, sp["id"]), let, sp))
+    else:
+        sp = resolve_slot_spool(st, "SINGLE", auto_create=False)
+        if sp and 0 < (sp.get("rem_g") or 0) <= threshold:
+            entries.append(("single:%d" % sp["id"], "SINGLE", sp))
+    current_keys = sorted({k for k, _, _ in entries})
+    warned = set(load_state().get("low_filament_warned") or [])
+    if current_keys != sorted(warned):
+        # Храним только ключи, что всё ещё ниже порога: дозаправленная катушка,
+        # упавшая снова, предупредит заново.
+        # Keep only keys still below the threshold, so a refilled spool that
+        # drops again warns anew.
+        def _apply(s):
+            s["low_filament_warned"] = current_keys
+        mutate_state(_apply)
+    fresh = [e for e in entries if e[0] not in warned]
+    if not fresh:
+        return
+    lines = [t("low_filament_title")]
+    rows = []
+    for _key, let, sp in fresh:
+        mark = " ⭐" if (let != "SINGLE" and let == active_let) else ""
+        rem = sp.get("rem_g") or 0
+        lines.append("")
+        if let == "SINGLE":
+            lines.append(t("low_filament_single", esc(sp_title(sp)), rem, threshold))
+        else:
+            lines.append(t("low_filament_slot", let, mark, esc(sp_title(sp)), rem, threshold))
+        rows.append([
+            {"text": t("lf_btn_refill"), "callback_data": "lf_refill_%d" % sp["id"]},
+            {"text": t("lf_btn_new"), "callback_data": "lf_new_%d" % sp["id"]},
+        ])
+        if let != "SINGLE":
+            rows.append([{"text": t("change_slot", let), "callback_data": "sp_ovslot_%s" % let}])
+    lines.append("")
+    lines.append(t("low_filament_hint"))
+    tg_send("\n".join(lines), {"inline_keyboard": rows})
+
+
+def _norm_hex(hx):
+    """Нормализует hex к нижнему регистру без «#».
+    Normalizes a hex string to lowercase without a leading '#'."""
+    return str(hx or "").strip().lower().lstrip("#")
+
+
+def _slot_override_stale(ov, cur_hex):
+    """Устарело ли ручное уточнение слота.
+    Снимок сенсора CFS хранится в ov["hex"] в момент уточнения. Если текущий
+    цвет слота отличается от снимка — катушку заменили и на принтере выбрали
+    новый цвет, поэтому уточнение нужно снять и вернуть автоопределение.
+    Старые записи без снимка считаются актуальными (обратная совместимость).
+    Whether a manual slot refinement is stale. The CFS sensor snapshot is stored
+    in ov["hex"] at refinement time; a different current colour means the spool
+    was swapped and a new colour picked, so the refinement must be dropped.
+    Legacy entries without a snapshot are treated as still valid."""
+    snap = _norm_hex((ov or {}).get("hex"))
+    cur = _norm_hex(cur_hex)
+    return bool(snap and cur and snap != cur)
+
+
 def resolve_slot_spool(st, letter, mat="PLA", hx="000000", auto_create=True):
     """Ищет/создаёт катушку для слота, работая только с переданным состоянием.
     Функция не сохраняет состояние: запись делает вызывающий через mutate_state().
@@ -1571,6 +1715,16 @@ def resolve_slot_spool(st, letter, mat="PLA", hx="000000", auto_create=True):
         return None
     ov_map = st.get("slot_overrides") or {}
     ov = ov_map.get(letter)
+    if ov and _slot_override_stale(ov, hx):
+        # Сенсорный цвет слота изменился с момента уточнения: катушку заменили
+        # и на принтере выбрали новый цвет. Снимаем уточнение, и слот снова
+        # определяется автоматически по текущему цвету CFS.
+        # The slot's sensor colour changed since the refinement: the spool was
+        # swapped and a new colour picked on the printer. Drop the refinement so
+        # the slot falls back to automatic detection by the current CFS colour.
+        del ov_map[letter]
+        st["slot_overrides"] = ov_map
+        ov = None
     if ov:
         # Ручной выбор важнее показаний сенсора: CFS может врать для сторонних
         # и перемотанных катушек. Привязка живёт по spool_id и снимается только
@@ -1638,6 +1792,7 @@ def deduct_spool_weight(filename, meta, weight_g):
         st["slot_overrides"] = overrides
 
     mutate_state(_apply)
+    check_low_filament()
     return "\n".join("• Катушка " + n for n in notes)
 
 def build_spools_view():
@@ -2198,12 +2353,19 @@ def check_commands():
             time.sleep(5)
 
 def _handle_update(item):
-    global awaiting_spool, edit_spool_id
+    global awaiting_spool, edit_spool_id, spool_edit_add, new_spool_from
     cb = item.get("callback_query")
     if cb:
         msg = cb.get("message", {})
         if str(msg.get("chat", {}).get("id", "")) != str(CHAT_ID): return
         cb_id, msg_id, data = cb.get("id"), msg.get("message_id"), (cb.get("data") or "")
+        # Любое нажатие кнопки, кроме нашего сценария «долив/новая катушка»,
+        # сбрасывает ожидание ввода, чтобы случайный текст не ушёл в чужой сценарий.
+        # Any button press other than our refill/new-spool flow cancels the
+        # pending input, so stray text does not hit the wrong scenario.
+        if not (data.startswith("lf_refill_") or data.startswith("lf_new_")):
+            spool_edit_add = False
+            new_spool_from = None
         out = lambda t, kb=None: out_edit_or_send(msg_id, t, kb)
         if data == "noop":
             tg_answer_cb(cb_id)
@@ -2287,6 +2449,28 @@ def _handle_update(item):
                 else:
                     tg_answer_cb(cb_id, t("spool_selected") if let == "SINGLE" else t("slot_refined", let))
             view, kb = build_spools_view(); out(view, kb)
+        elif data.startswith("lf_refill_"):
+            sid = int(data.split("_").pop())
+            tg_answer_cb(cb_id)
+            sp = next((s for s in (load_state().get("spools") or []) if s.get("id") == sid), None)
+            if not sp:
+                out(t("error_short"), MAIN_KB)
+            else:
+                awaiting_spool = False; edit_spool_id = sid
+                spool_edit_add = True; new_spool_from = None
+                out(t("lf_refill_prompt", esc(sp_title(sp))),
+                    {"inline_keyboard": [[{"text": t("cancel"), "callback_data": "btn_spools"}]]})
+        elif data.startswith("lf_new_"):
+            sid = int(data.split("_").pop())
+            tg_answer_cb(cb_id)
+            sp = next((s for s in (load_state().get("spools") or []) if s.get("id") == sid), None)
+            if not sp:
+                out(t("error_short"), MAIN_KB)
+            else:
+                awaiting_spool = False; edit_spool_id = None
+                spool_edit_add = False; new_spool_from = sid
+                out(t("lf_new_prompt", esc(sp_title(sp))),
+                    {"inline_keyboard": [[{"text": t("cancel"), "callback_data": "btn_spools"}]]})
         elif data == "sp_del_menu":
             awaiting_spool = False; edit_spool_id = None; tg_answer_cb(cb_id)
             spools = [s for s in (load_state().get("spools") or []) if s.get("rem_g", 0) > 0]
@@ -2320,6 +2504,62 @@ def _handle_update(item):
     msg = item.get("message", {})
     if str(msg.get("chat", {}).get("id", "")) != str(CHAT_ID): return
     raw_txt = (msg.get("text") or "").strip(); txt = raw_txt.lower()
+    if spool_edit_add and edit_spool_id is not None and not txt.startswith("/"):
+        # Долив веса: число прибавляется к текущему остатку катушки.
+        # Refill: the number is added to the spool's current remainder.
+        try:
+            add_g = round(max(0.0, float(raw_txt.replace(",", "."))), 1)
+        except Exception:
+            add_g = None
+        updated = {}
+        target_id = edit_spool_id
+
+        def _apply(st):
+            sp = next((s for s in (st.get("spools") or []) if s.get("id") == target_id), None)
+            if not sp or add_g is None:
+                return False
+            sp["rem_g"] = round(max(0.0, float(sp.get("rem_g") or 0) + add_g), 1)
+            updated.update(sp)
+            return True
+
+        if mutate_state(_apply):
+            spool_edit_add = False; edit_spool_id = None
+            view, kb = build_spools_view()
+            tg_send(t("lf_refilled", add_g, esc(sp_title(updated)), updated.get("rem_g", 0)) + view, kb)
+            return
+        spool_edit_add = False; edit_spool_id = None
+        tg_send(t("spool_format"), {"inline_keyboard": [[{"text": t("cancel"), "callback_data": "btn_spools"}]]})
+        return
+    if new_spool_from is not None and not txt.startswith("/"):
+        # Новая катушка того же материала и цвета, что у шаблона.
+        # A new spool with the same material and colour as the template.
+        try:
+            grams = round(max(0.0, float(raw_txt.replace(",", "."))), 1)
+        except Exception:
+            grams = None
+        base = next((s for s in (load_state().get("spools") or []) if s.get("id") == new_spool_from), None)
+        if base and grams and 0 < grams <= 10000:
+            created = {}
+
+            def _apply(st):
+                spools = st.get("spools") or []
+                new_id = max([s.get("id", 0) for s in spools], default=0) + 1
+                new_sp = {"id": new_id, "mat": base.get("mat", "PLA"),
+                          "name": base.get("name") or t("new_spool"),
+                          "group": base.get("group") or normalize_color_group(base.get("name") or ""),
+                          "hex": base.get("hex") or "", "rem_g": grams}
+                spools.append(new_sp)
+                st["spools"] = spools
+                created.update(new_sp)
+
+            mutate_state(_apply)
+            new_spool_from = None
+            view, kb = build_spools_view()
+            tg_send(t("spool_added", esc(sp_title(created)), grams) + view, kb)
+            return
+        new_spool_from = None
+        tg_send(t("spool_format"), {"inline_keyboard": [[{"text": t("cancel"), "callback_data": "btn_spools"}]]})
+        return
     if edit_spool_id is not None and not txt.startswith("/"):
         parts = raw_txt.split()
         new_g = None
@@ -2994,6 +3234,7 @@ def _build_webapp_payload():
             "ptfe_meters": cfg("ptfe_meters", st),
             "cutter_cuts": cfg("cutter_cuts", st),
             "cfs_humidity": cfg("cfs_humidity", st),
+            "filament_low_g": cfg("filament_low_g", st),
             "elec_price": cfg("elec_price", st),
             "power_kw": cfg("power_kw", st),
             "depr_hour": cfg("depr_hour", st),
@@ -3736,12 +3977,13 @@ class WebAppHandler(BaseHTTPRequestHandler):
         if not mutate_state(_apply):
             self._send_json(404, {"error": "spool not found"})
         else:
+            check_low_filament()
             self._send_json(200, {"ok": True})
 
     def _handle_settings_save(self, params):
         int_keys = ("timezone_offset", "digest_hour", "cutter_cuts", "cfs_humidity")
         float_keys = ("maint_hours", "nozzle_meters", "filter_hours", "ptfe_meters",
-                      "elec_price", "power_kw", "depr_hour")
+                      "elec_price", "power_kw", "depr_hour", "filament_low_g")
         bad = []
 
         def _apply(st):
@@ -3898,6 +4140,7 @@ class WebAppHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"ok": False, "error": "spool not found"})
             return
         _invalidate_panel_cache()
+        check_low_filament()
         self._send_json(200, {"ok": True, "spool": saved})
 
     def _handle_spool_delete(self, params):
@@ -3958,6 +4201,7 @@ class WebAppHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"ok": False, "error": "unknown slot"})
         else:
             _invalidate_panel_cache()
+            check_low_filament()
             self._send_json(200, {"ok": True, "slot": letter, "spool_id": sid or 0})
 
     def _handle_printer_cmd(self, params):
@@ -4361,6 +4605,7 @@ if migrate_state(_st):
 
 mode_str = t("mode_cfs") if HAS_CFS else t("mode_single")
 tg_send(t("bot_started", VERSION, mode_str), WELCOME_KB)
+check_low_filament()
 _confirm_pending_update()
 
 threading.Thread(target=check_commands, daemon=True).start()
@@ -4369,6 +4614,7 @@ while True:
     try:
         check_weekly_digest()
         check_cfs_humidity()
+        prune_stale_slot_overrides()
         st = get_print_stats()
         if not st:
             time.sleep(POLL_INTERVAL); continue
