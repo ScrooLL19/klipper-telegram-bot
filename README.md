@@ -40,6 +40,7 @@ A lightweight Telegram bot with a built-in **Telegram Mini App** for **Klipper +
 - All read-modify-write operations go through a single lock (`mutate_state`).
 - Mini App auth: panel key or signed Telegram `initData` (24 h lifetime, `chat_id` / `allowed_users` check). `Referer` is never trusted. The key and `initData` travel in headers, not in the URL.
 - OTA: `version.txt` → `manifest.json` (sha256 per file) → staging → verify → backup → replace → **automatic rollback** on any error. Files in subdirectories are supported.
+- **Tunnel watchdog:** every 2 min a light DNS + HTTP probe of the public Mini App URL. A dead quick-tunnel (`ERR_NAME_NOT_RESOLVED`) is restarted silently — a new `*.trycloudflare.com` domain is set on the chat menu button, logged only, **no chat notifications**. Tunable via `tunnel_health_interval`, `tunnel_fail_threshold`, `tunnel_restart_cooldown`.
 
 ### 📦 Requirements
 
@@ -89,6 +90,7 @@ Stops and removes the service, stops `cloudflared` by PID, removes the install d
 | `MISSING: ...` at install | Install `python3-urllib`, `python3-openssl`, `python3-logging` |
 | No updates found | jsDelivr cache — raw GitHub is queried first; check `printer_tg_bot.log` for the reason shown in the panel |
 | Mini App not opening | `cloudflared` missing or blocked; check the log and `cloudflared.pid` |
+| Mini App stops resolving after long uptime (`ERR_NAME_NOT_RESOLVED`) | Expected with quick tunnels: the watchdog restarts `cloudflared` automatically (see `printer_tg_bot.log`). Tune with `tunnel_health_interval` / `tunnel_fail_threshold` / `tunnel_restart_cooldown`. |
 
 ### 📁 Files
 
@@ -148,6 +150,7 @@ Stops and removes the service, stops `cloudflared` by PID, removes the install d
 - Все операции «прочитать → изменить → записать» идут под одним локом (`mutate_state`).
 - Авторизация Mini App: ключ панели или подписанный Telegram `initData` (срок 24 ч, проверка `chat_id` / `allowed_users`). `Referer` не используется. Ключ и `initData` передаются заголовками, а не в URL.
 - OTA: `version.txt` → `manifest.json` (sha256 по каждому файлу) → staging → проверка → бэкап → замена → **автоматический откат** при любой ошибке. Поддерживаются файлы в подкаталогах.
+- **Watchdog туннеля:** каждые 2 минуты лёгкая проверка DNS + HTTP публичного адреса Mini App. Если quick-tunnel «умер» (`ERR_NAME_NOT_RESOLVED`), туннель тихо перезапускается — новый домен `*.trycloudflare.com` прописывается в кнопку меню, всё пишется только в лог, **без уведомлений в чат**. Настраивается через `tunnel_health_interval`, `tunnel_fail_threshold`, `tunnel_restart_cooldown`.
 
 ### 📦 Требования
 
@@ -197,6 +200,7 @@ sh /root/printer_tg_bot/uninstall.sh
 | `MISSING: ...` при установке | Доставьте `python3-urllib`, `python3-openssl`, `python3-logging` |
 | Обновления не находятся | Кэш jsDelivr — raw GitHub опрашивается первым; причина видна в панели и в `printer_tg_bot.log` |
 | Mini App не открывается | Нет или заблокирован `cloudflared`; проверьте лог и `cloudflared.pid` |
+| Mini App перестаёт резолвиться при долгой работе (`ERR_NAME_NOT_RESOLVED`) | Ожидаемо для quick-tunnel: watchdog сам перезапускает `cloudflared` (см. `printer_tg_bot.log`). Настраивается через `tunnel_health_interval` / `tunnel_fail_threshold` / `tunnel_restart_cooldown`. |
 
 ### 📁 Файлы
 

@@ -1,0 +1,27 @@
+# BACKLOG / Бэклог задач
+
+## Постоянный домен для Mini App (named Cloudflare Tunnel)
+
+Проблема: quick-tunnel (*.trycloudflare.com) меняет адрес и иногда теряет
+DNS-запись (ERR_NAME_NOT_RESOLVED при долгой работе). Временное решение —
+watchdog доступности (реализован). Постоянное решение — фиксированный домен.
+
+Варианты:
+- Named Cloudflare Tunnel + свой домен (рекомендуется):
+  - Cloudflare Tunnel бесплатен, подписка не нужна.
+  - Нужен свой домен (~200-300 руб/год для .ru, ~$1-15/год для .com/.xyz),
+    добавленный в Cloudflare (бесплатный план, смена NS).
+  - Шаги: cloudflared tunnel login -> tunnel create <name> -> config.yml
+    (ingress: printer.домен -> http://127.0.0.1:8088) ->
+    cloudflared tunnel route dns <name> printer.домен ->
+    запуск: cloudflared tunnel run <name>.
+  - В боте: [advanced] tunnel_mode = named, tunnel_name = <name>,
+    public_url = https://printer.домен (вместо парсинга stdout).
+- Бесплатные альтернативы:
+  - Tailscale Funnel: постоянный *.ts.net, бесплатный план, но нужно ставить
+    Tailscale на принтер.
+  - eu.org: бесплатный домен, но ручное одобрение (недели).
+- ngrok с фиксированным доменом — платная подписка (~$8/мес), не рекомендуется.
+
+Выгода: домен не меняется, setChatMenuButton настраивается один раз,
+watchdog нужен только чтобы держать процесс живым.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-import json, os, sys, time, uuid, threading, urllib.request, urllib.parse, logging, configparser
+import json, os, sys, time, uuid, threading, socket, urllib.request, urllib.parse, logging, configparser
 import hmac, hashlib, subprocess, re, shutil, copy
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,7 +11,7 @@ try:
 except ImportError:  # Windows: блокировка второго экземпляра недоступна / no flock on Windows
     fcntl = None
 
-VERSION = "1.7.18"
+VERSION = "1.7.19"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -705,6 +705,16 @@ CUSTOM_GCODES_DIR = ""
 CUSTOM_TIMELAPSE_DIR = ""
 USE_CLOUDFLARED = True
 WEBAPP_PORT = 8088
+# Watchdog quick-tunnel: проверяем доступность Mini App нечасто, чтобы не грузить
+# слабый принтер. Интервал 120 с, 3 подряд ошибки, пауза 15 мин между рестартами.
+# Tunnel watchdog: a light health check every 120 s; 3 consecutive failures
+# trigger a restart, with a 15-minute cooldown between restarts.
+TUNNEL_HEALTH_INTERVAL = 120
+TUNNEL_FAIL_THRESHOLD = 3
+TUNNEL_RESTART_COOLDOWN = 900
+# Таймаут проверки доступности туннеля (сек).
+# Timeout for a single tunnel availability probe (s).
+TIMEOUT_TUNNEL_PROBE = 8
 # Учёт катушек управляется только через config.ini ([advanced] spool_tracking):
 # в панели переключателя нет — он не сохранялся и путал пользователя.
 # Spool tracking is controlled by config.ini only ([advanced] spool_tracking):
@@ -763,6 +773,9 @@ if os.path.exists(SECRETS_FILE) or os.path.exists(CONFIG_FILE):
     if config.has_option("costs", "depreciation_per_hour"): DEPRECIATION_PER_HOUR = config.getfloat("costs", "depreciation_per_hour")
     if config.has_option("advanced", "use_cloudflared"): USE_CLOUDFLARED = config.getboolean("advanced", "use_cloudflared")
     if config.has_option("advanced", "webapp_port"): WEBAPP_PORT = config.getint("advanced", "webapp_port")
+    if config.has_option("advanced", "tunnel_health_interval"): TUNNEL_HEALTH_INTERVAL = config.getint("advanced", "tunnel_health_interval")
+    if config.has_option("advanced", "tunnel_fail_threshold"): TUNNEL_FAIL_THRESHOLD = config.getint("advanced", "tunnel_fail_threshold")
+    if config.has_option("advanced", "tunnel_restart_cooldown"): TUNNEL_RESTART_COOLDOWN = config.getint("advanced", "tunnel_restart_cooldown")
     if config.has_option("advanced", "spool_tracking"): SPOOL_TRACKING_DEFAULT = config.getboolean("advanced", "spool_tracking")
     if config.has_option("advanced", "github_raw_base"): GITHUB_RAW_BASE = config.get("advanced", "github_raw_base").rstrip("/")
 
@@ -4372,6 +4385,10 @@ class WebAppHandler(BaseHTTPRequestHandler):
                 self.wfile.write(html)
             else:
                 self._send_json(404, {"error": "webapp.html not found"})
+        elif path == "/api/ping":
+            # Лёгкая проверка доступности для watchdog туннеля — без авторизации.
+            # Lightweight availability probe for the tunnel watchdog (no auth).
+            self._send_json(200, {"ok": True})
         elif path == "/api/thumb":
             # Превью модели — только после авторизации.
             # Model thumbnails are served only to authenticated clients.
@@ -4425,14 +4442,23 @@ class WebAppHandler(BaseHTTPRequestHandler):
         self._handle_api(path, body)
 
 _tunnel_proc = None
+# Один лок на доступ к _tunnel_proc: watchdog и воркер не должны конфликтовать.
+# A single lock guards _tunnel_proc so the watchdog and the worker never clash.
+_tunnel_lock = threading.Lock()
 TUNNEL_PID_FILE = os.path.join(BASE_DIR, "cloudflared.pid")
 
 
 def _stop_tunnel():
     """Останавливает туннель без внешних утилит (без killall/pkill).
-    Stops the tunnel without external tools (no killall/pkill)."""
-    global _tunnel_proc
-    proc, _tunnel_proc = _tunnel_proc, None
+    Сбрасывает PUBLIC_WEBAPP_URL, чтобы watchdog не проверял устаревший адрес,
+    пока воркер не получит новый. Уведомлений в Telegram нет — только лог.
+    Stops the tunnel without external tools (no killall/pkill). Clears
+    PUBLIC_WEBAPP_URL so the watchdog never probes a stale address. Nothing is
+    sent to Telegram — log only."""
+    global _tunnel_proc, PUBLIC_WEBAPP_URL
+    with _tunnel_lock:
+        proc, _tunnel_proc = _tunnel_proc, None
+    PUBLIC_WEBAPP_URL = ""
     if proc is not None and proc.poll() is None:
         try:
             proc.terminate()
@@ -4467,7 +4493,8 @@ def _tunnel_worker():
     while True:
         try:
             proc = subprocess.Popen([CLOUDFLARED_BIN, "tunnel", "--url", "http://127.0.0.1:%d" % WEBAPP_PORT, "--protocol", "http2", "--no-autoupdate"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            _tunnel_proc = proc
+            with _tunnel_lock:
+                _tunnel_proc = proc
             try:
                 with open(TUNNEL_PID_FILE, "w") as f:
                     f.write(str(proc.pid))
@@ -4481,19 +4508,112 @@ def _tunnel_worker():
                     if url != PUBLIC_WEBAPP_URL:
                         PUBLIC_WEBAPP_URL = url
                         log.info("Mini App URL: %s", url)
+                        # Меняем только кнопку меню, в чат ничего не пишем.
+                        # Only the menu button is refreshed; the chat stays silent.
                         _refresh_menu_button()
             proc.wait()
-            _tunnel_proc = None
+            with _tunnel_lock:
+                if _tunnel_proc is proc:
+                    _tunnel_proc = None
         except Exception as e:
             log.warning("Tunnel err: %s", e)
             time.sleep(10)
+
+
+def _local_webapp_ok():
+    """Локальный сервер отвечает? Отличает сбой туннеля от сбоя бота.
+    Is the local server up? Distinguishes a tunnel failure from a bot failure."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d/api/ping" % WEBAPP_PORT,
+                                    timeout=TIMEOUT_TUNNEL_PROBE) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def _tunnel_health_check():
+    """Проверяет доступность Mini App по публичному URL: сначала DNS (именно
+    ERR_NAME_NOT_RESOLVED губит Mini App), затем HTTP GET через туннель.
+    Возвращает (ok, reason).
+    Probes the public Mini App URL: DNS first (a missing record is what breaks
+    the Mini App), then an HTTP GET through the tunnel. Returns (ok, reason)."""
+    url = PUBLIC_WEBAPP_URL
+    if not url:
+        return True, ""
+    host = urllib.parse.urlparse(url).hostname or ""
+    try:
+        socket.getaddrinfo(host, 443)
+    except OSError as e:
+        return False, "dns: %s" % e
+    try:
+        with urllib.request.urlopen(url + "/api/ping", timeout=TIMEOUT_TUNNEL_PROBE) as r:
+            if r.status == 200:
+                return True, ""
+            return False, "http %s" % r.status
+    except Exception as e:
+        return False, "http: %s" % e
+
+
+def _tunnel_watchdog():
+    """Следит за доступностью Mini App и тихо перезапускает туннель при сбое.
+    Работает редко (интервал по умолчанию 120 с), перезапуск — только после
+    TUNNEL_FAIL_THRESHOLD подряд и не чаще TUNNEL_RESTART_COOLDOWN. Никаких
+    уведомлений в Telegram: только запись в лог.
+    Watches the Mini App and silently restarts the tunnel when it is down. It
+    runs infrequently (120 s by default), restarts only after
+    TUNNEL_FAIL_THRESHOLD consecutive failures and no more often than
+    TUNNEL_RESTART_COOLDOWN. Telegram is never notified — log only."""
+    if not USE_CLOUDFLARED:
+        return
+    fails = 0
+    last_restart = 0.0
+    # Первую проверку откладываем: туннель ещё поднимается при старте.
+    # The first check is delayed: the tunnel is still starting up.
+    time.sleep(TUNNEL_HEALTH_INTERVAL)
+    while True:
+        try:
+            time.sleep(TUNNEL_HEALTH_INTERVAL)
+            if not PUBLIC_WEBAPP_URL:
+                fails = 0
+                continue
+            ok, reason = _tunnel_health_check()
+            if ok:
+                if fails:
+                    log.info("Mini App снова доступен / tunnel healthy again")
+                fails = 0
+                continue
+            # Если и локальный сервер молчит — проблема не в туннеле.
+            # If the local server is down too, the tunnel is not the problem.
+            if not _local_webapp_ok():
+                log.warning("Mini App недоступен локально (%s); туннель не трогаем / local server down", reason)
+                fails = 0
+                continue
+            fails += 1
+            log.warning("Mini App недоступен (%d/%d): %s", fails, TUNNEL_FAIL_THRESHOLD, reason)
+            if fails < TUNNEL_FAIL_THRESHOLD:
+                continue
+            now = time.time()
+            if now - last_restart < TUNNEL_RESTART_COOLDOWN:
+                log.info("Перезапуск туннеля отложен (cooldown) / restart deferred")
+                continue
+            last_restart = now
+            fails = 0
+            log.warning("Перезапуск cloudflared: домен %s недоступен / restarting tunnel", PUBLIC_WEBAPP_URL)
+            # _tunnel_worker сам поднимет cloudflared заново и обновит URL.
+            # _tunnel_worker will relaunch cloudflared and refresh the URL.
+            _stop_tunnel()
+        except Exception as e:
+            log.warning("Tunnel watchdog err: %s", e)
+
 
 def start_webapp_services():
     try:
         if USE_CLOUDFLARED: _stop_tunnel()
         srv = ThreadingHTTPServer(("127.0.0.1", WEBAPP_PORT), WebAppHandler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-        if USE_CLOUDFLARED: threading.Thread(target=_tunnel_worker, daemon=True).start()
+        if USE_CLOUDFLARED:
+            threading.Thread(target=_tunnel_worker, daemon=True).start()
+            threading.Thread(target=_tunnel_watchdog, daemon=True).start()
         log.info("WebApp сервер запущен на порту %d", WEBAPP_PORT)
     except Exception as e:
         log.warning("WebApp start err: %s", e)
