@@ -28,6 +28,11 @@ __pycache__/
 .idea/
 *.code-workspace
 
+# Dev tooling (not needed for the bot to run on the printer)
+backlog.txt
+smoke_test.py
+gen_manifest.py
+
 # OS junk
 .DS_Store
 Thumbs.db
