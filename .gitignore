@@ -23,7 +23,6 @@ __pycache__/
 *.pyc
 
 # Local tooling and IDE (not needed for the bot to run)
-.roo/
 .vscode/
 .idea/
 *.code-workspace
