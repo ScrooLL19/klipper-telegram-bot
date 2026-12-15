@@ -11,7 +11,7 @@ try:
 except ImportError:  # Windows: блокировка второго экземпляра недоступна / no flock on Windows
     fcntl = None
 
-VERSION = "1.7.19"
+VERSION = "1.7.20"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -4502,8 +4502,12 @@ def _tunnel_worker():
                 pass
             for raw_line in iter(proc.stdout.readline, b""):
                 line = raw_line.decode("utf-8", errors="ignore")
-                m = re.search(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", line)
-                if m:
+                m = re.search(r"https://([a-zA-Z0-9-]+)\.trycloudflare\.com", line)
+                # Служебный хост api.trycloudflare.com — не адрес туннеля: при сбое
+                # cloudflared печатает его, и раньше бот прописывал в кнопку мусор.
+                # The api.trycloudflare.com host is not a tunnel address: on failure
+                # cloudflared prints it, and the bot used to set a bogus menu URL.
+                if m and m.group(1) != "api":
                     url = m.group(0)
                     if url != PUBLIC_WEBAPP_URL:
                         PUBLIC_WEBAPP_URL = url
