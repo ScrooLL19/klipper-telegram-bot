@@ -1,6 +1,34 @@
+# Secrets and user data
 secrets.ini
 printer_state.json
+printer_state.json.bak
+ui_prefs.json
+
+# Logs and pid
 printer_tg_bot.log*
+*.log
+cloudflared.pid
+
+# Bot runtime artifacts
+pending_update.json
+update_staging/
+update_backup/
+printer_tg_bot.lock
+
+# Downloads and cache
 cloudflared
-__pycache__/
+*.part
 *.tmp
+__pycache__/
+*.pyc
+
+# Local tooling and IDE (not needed for the bot to run)
+.roo/
+.vscode/
+.idea/
+*.code-workspace
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
