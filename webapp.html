@@ -1663,6 +1663,12 @@
       return 'red';
     }
 
+    // Нормализация строки поиска: регистр и ё→е, чтобы «чёрный» и «черный» совпадали.
+    // Search string normalisation: lowercase + ё→е so "чёрный" matches "черный".
+    function normSearch(v) {
+      return String(v == null ? '' : v).toLowerCase().replace(/ё/g, 'е');
+    }
+
     function renderSpools() {
       // До первого ответа сервера STATE пуст: молча ждём данные.
       // Before the first server response STATE is null: wait for data quietly.
@@ -1733,9 +1739,9 @@
       const listDiv = document.getElementById('spool-list');
       // Поиск по складу: номер, материал, цвет.
       // Inventory search: id, material, colour.
-      const query = (spoolQuery || '').trim().toLowerCase();
+      const query = normSearch(spoolQuery).trim();
       const visible = query
-        ? spools.filter(s => (`#${s.id} ${s.mat || ''} ${s.name || ''} ${s.group || ''}`).toLowerCase().includes(query))
+        ? spools.filter(s => normSearch(`#${s.id} ${s.mat || ''} ${s.name || ''} ${s.group || ''}`).includes(query))
         : spools;
       if (spools.length === 0) {
         listDiv.innerHTML = '<div class="empty-state">' + t('no_spools') + '</div>';
@@ -1863,9 +1869,9 @@
       const box = document.getElementById('slot-spool-list');
       if (!box) return;
       const spools = ((STATE && STATE.spools) || []).filter(s => (Number(s.rem_g) || 0) > 0);
-      const q = (slotQuery || '').trim().toLowerCase();
+      const q = normSearch(slotQuery).trim();
       const rows = q
-        ? spools.filter(s => (`#${s.id} ${s.mat || ''} ${s.name || ''}`).toLowerCase().includes(q))
+        ? spools.filter(s => normSearch(`#${s.id} ${s.mat || ''} ${s.name || ''}`).includes(q))
         : spools;
       if (!rows.length) {
         box.innerHTML = '<div class="empty-state">' + t('spool_not_found') + '</div>';
