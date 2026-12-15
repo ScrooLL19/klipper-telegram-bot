@@ -1,9 +1,9 @@
 {
-  "version": "1.7.20",
+  "version": "1.7.21",
   "min_version": "1.0.0",
   "files": {
     "printer_tg_bot.py": {
-      "sha256": "1e5eda83d7afeca2274fa26f714e1495a322985927096a4d4f0e7d82214ce5d1",
+      "sha256": "54614aa5761ea454c08bdc6edc71e07e875a459320ae058a8663dc4de40e16af",
       "size": 240132
     },
     "webapp.html": {
