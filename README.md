@@ -70,7 +70,7 @@ Default directory: `/root/printer_tg_bot` (falls back to `$HOME/printer_tg_bot`)
 ### 🔄 Update
 
 - **From the Mini App (recommended):** `⚙️ Settings → 🚀 Bot update → 🔄 Check → ⬇️ Install`. Progress is reported both in the panel and in the chat; the backend is compiled in memory before replacing files, and a failed update rolls back automatically.
-- **From the chat (works even when the Mini App / tunnel is down):** the `/update` command or the `🚀 Update` button in the main menu checks for and installs the update; progress is shown right in the chat.
+- **From the chat (works even when the Mini App / tunnel is down):** the `/update` command checks for and installs the update; progress is shown right in the chat.
 - **By re-running the installer:** same command as above. `secrets.ini`, `config.ini` and `printer_state.json` are preserved.
 
 ### 🗑 Uninstall
@@ -182,7 +182,7 @@ python3 -c "import urllib.request as u; open('/tmp/install.sh','wb').write(u.url
 ### 🔄 Обновление
 
 - **Из Mini App (рекомендуется):** `⚙️ Настройки → 🚀 Обновление бота → 🔄 Проверить → ⬇️ Установить`. Прогресс виден и в панели, и в чате; перед заменой бэкенд компилируется в памяти, при ошибке выполняется откат.
-- **Из чата (работает даже когда Mini App / туннель недоступны):** команда `/update` или кнопка `🚀 Обновление` в главном меню проверяет и ставит обновление; прогресс виден прямо в чате.
+- **Из чата (работает даже когда Mini App / туннель недоступны):** команда `/update` проверяет и ставит обновление; прогресс виден прямо в чате.
 - **Повторным запуском установщика:** та же команда. `secrets.ini`, `config.ini` и `printer_state.json` сохраняются.
 
 ### 🗑 Удаление
