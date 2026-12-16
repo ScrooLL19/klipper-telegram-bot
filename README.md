@@ -91,6 +91,7 @@ Stops and removes the service, stops `cloudflared` by PID, removes the install d
 | No updates found | jsDelivr cache — raw GitHub is queried first; check `printer_tg_bot.log` for the reason shown in the panel |
 | Mini App not opening | `cloudflared` missing or blocked; check the log and `cloudflared.pid` |
 | Mini App stops resolving after long uptime (`ERR_NAME_NOT_RESOLVED`) | Expected with quick tunnels: the watchdog restarts `cloudflared` automatically (see `printer_tg_bot.log`). Tune with `tunnel_health_interval` / `tunnel_fail_threshold` / `tunnel_restart_cooldown`. |
+| Mini App shows **Cloudflare Error 1033** after a Telegram proxy was configured | The proxy (`http_proxy`/`https_proxy`, e.g. via `procd_set_param env`) is inherited by `cloudflared`, so the tunnel is opened through the Telegram proxy and dies. The bot now starts `cloudflared` without the proxy and keeps `127.0.0.1` / `localhost` / `trycloudflare.com` out of it via `no_proxy`. Restart the service and check the log. |
 
 ### 📁 Files
 
@@ -201,6 +202,7 @@ sh /root/printer_tg_bot/uninstall.sh
 | Обновления не находятся | Кэш jsDelivr — raw GitHub опрашивается первым; причина видна в панели и в `printer_tg_bot.log` |
 | Mini App не открывается | Нет или заблокирован `cloudflared`; проверьте лог и `cloudflared.pid` |
 | Mini App перестаёт резолвиться при долгой работе (`ERR_NAME_NOT_RESOLVED`) | Ожидаемо для quick-tunnel: watchdog сам перезапускает `cloudflared` (см. `printer_tg_bot.log`). Настраивается через `tunnel_health_interval` / `tunnel_fail_threshold` / `tunnel_restart_cooldown`. |
+| Mini App показывает **Cloudflare Error 1033** после настройки прокси для Telegram | Прокси (`http_proxy`/`https_proxy`, например через `procd_set_param env`) наследуется `cloudflared`, туннель поднимается через Telegram-прокси и падает. Теперь бот запускает `cloudflared` без прокси и выводит `127.0.0.1` / `localhost` / `trycloudflare.com` из прокси через `no_proxy`. Перезапустите службу и проверьте лог. |
 
 ### 📁 Файлы
 

@@ -11,7 +11,33 @@ try:
 except ImportError:  # Windows: блокировка второго экземпляра недоступна / no flock on Windows
     fcntl = None
 
-VERSION = "1.7.21"
+# ==================== ПРОКСИ / PROXY ====================
+# В РФ api.telegram.org заблокирован, поэтому бот может ходить в Telegram через
+# прокси в локальной сети. Прокси задаётся переменными окружения http_proxy /
+# https_proxy (например, через procd_set_param env в /etc/init.d/printer_tg_bot).
+# Локальные адреса (Moonraker и встроенный web-сервер) НЕ должны идти через
+# прокси: иначе он перехватывает запросы к 127.0.0.1 и ломает и статус принтера,
+# и проверку доступности Mini App в watchdog.
+# api.telegram.org is blocked in Russia, so the bot may reach Telegram through a
+# LAN proxy configured via http_proxy / https_proxy env vars (e.g. via
+# procd_set_param env in /etc/init.d/printer_tg_bot). Localhost traffic must NOT
+# go through the proxy, otherwise 127.0.0.1 requests (Moonraker and the embedded
+# web server) are captured by the proxy and break both the printer status and the
+# Mini App health check in the watchdog.
+# trycloudflare.com добавлен в исключения: публичный адрес Mini App проверяется
+# напрямую, как с телефона, а не через прокси (Cloudflare в РФ не блокируется).
+# trycloudflare.com is exempt too: the public Mini App URL is probed directly,
+# the same way a phone reaches it, not through the proxy (Cloudflare is not
+# blocked in Russia).
+_LOCAL_NO_PROXY = ("127.0.0.1", "localhost", "::1", "trycloudflare.com")
+_existing_no_proxy = os.environ.get("no_proxy") or os.environ.get("NO_PROXY") or ""
+_no_proxy_value = ",".join(
+    [p.strip() for p in _existing_no_proxy.split(",") if p.strip()] + list(_LOCAL_NO_PROXY)
+)
+os.environ["no_proxy"] = _no_proxy_value
+os.environ["NO_PROXY"] = _no_proxy_value
+
+VERSION = "1.7.23"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -4492,7 +4518,17 @@ def _tunnel_worker():
         return
     while True:
         try:
-            proc = subprocess.Popen([CLOUDFLARED_BIN, "tunnel", "--url", "http://127.0.0.1:%d" % WEBAPP_PORT, "--protocol", "http2", "--no-autoupdate"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            # cloudflared идёт к edge Cloudflare НАПРЯМУЮ: прокси нужен только боту
+            # для Telegram. Если оставить http_proxy/https_proxy в окружении,
+            # cloudflared пойдёт через прокси, не сможет поднять туннель, и Mini App
+            # отдаст Cloudflare Error 1033.
+            # cloudflared connects to the Cloudflare edge DIRECTLY: the proxy is only
+            # for the bot's Telegram traffic. Keeping http_proxy/https_proxy in the
+            # environment makes cloudflared tunnel through the proxy, the tunnel fails
+            # to come up and the Mini App shows Cloudflare Error 1033.
+            cf_env = {k: v for k, v in os.environ.items()
+                      if k.lower() not in ("http_proxy", "https_proxy", "all_proxy", "ftp_proxy")}
+            proc = subprocess.Popen([CLOUDFLARED_BIN, "tunnel", "--url", "http://127.0.0.1:%d" % WEBAPP_PORT, "--protocol", "http2", "--no-autoupdate"], env=cf_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             with _tunnel_lock:
                 _tunnel_proc = proc
             try:
