@@ -37,7 +37,7 @@ _no_proxy_value = ",".join(
 os.environ["no_proxy"] = _no_proxy_value
 os.environ["NO_PROXY"] = _no_proxy_value
 
-VERSION = "1.7.23"
+VERSION = "1.7.24"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -311,6 +311,10 @@ LANG = {
         "update_error": "⚠️ <b>Ошибка обновления:</b> %s",
         "update_checking": "Updating to v%s...",
         "update_uptodate": "Already up to date",
+        "menu_update": "🚀 Обновление",
+        "cmd_update_checking": "🔄 Проверяю обновления…",
+        "cmd_update_uptodate": "✅ Уже установлена последняя версия (v%s).",
+        "cmd_update_busy": "⏳ Обновление уже выполняется, подождите…",
         "missed_not_found": "Пропущенная печать не найдена в истории: %s",
         "missed_processing": "Обработка пропущенного завершения: %s (статус %s)",
         "missed_error": "Ошибка обработки пропущенного завершения",
@@ -524,6 +528,10 @@ LANG = {
         "update_error": "⚠️ <b>Update error:</b> %s",
         "update_checking": "Updating to v%s...",
         "update_uptodate": "Already up to date",
+        "menu_update": "🚀 Update",
+        "cmd_update_checking": "🔄 Checking for updates…",
+        "cmd_update_uptodate": "✅ Already on the latest version (v%s).",
+        "cmd_update_busy": "⏳ An update is already running, please wait…",
         "missed_not_found": "Missed print not found in history: %s",
         "missed_processing": "Processing missed completion: %s (status %s)",
         "missed_error": "Error processing missed completion",
@@ -911,7 +919,8 @@ def get_main_kb():
         "inline_keyboard": [
             [{"text": t("menu_status"), "callback_data": "btn_status"}, {"text": t("menu_stats"), "callback_data": "btn_stats"}],
             [{"text": t("menu_spools"), "callback_data": "btn_spools"}, {"text": t("menu_cons"), "callback_data": "btn_cons"}],
-            [{"text": t("menu_maint"), "callback_data": "btn_maint"}]
+            [{"text": t("menu_maint"), "callback_data": "btn_maint"}],
+            [{"text": t("menu_update"), "callback_data": "btn_update"}]
         ]
     }
 
@@ -920,7 +929,8 @@ def get_welcome_kb():
         "inline_keyboard": [
             [{"text": t("menu_status"), "callback_data": "btn_status"}, {"text": t("menu_stats"), "callback_data": "btn_stats"}],
             [{"text": t("menu_spools"), "callback_data": "btn_spools"}, {"text": t("menu_cons"), "callback_data": "btn_cons"}],
-            [{"text": t("menu_maint"), "callback_data": "btn_maint"}]
+            [{"text": t("menu_maint"), "callback_data": "btn_maint"}],
+            [{"text": t("menu_update"), "callback_data": "btn_update"}]
         ]
     }
 
@@ -2537,6 +2547,7 @@ def _handle_update(item):
         elif data == "btn_maint": awaiting_spool = False; edit_spool_id = None; tg_answer_cb(cb_id); out(t("consumables_view"), MAINT_KB)
         elif data == "btn_resets": awaiting_spool = False; edit_spool_id = None; tg_answer_cb(cb_id); out(t("reset_counters") + "\n" + format_consumables(), RESET_KB)
         elif data == "btn_back": awaiting_spool = False; edit_spool_id = None; tg_answer_cb(cb_id); out(t("panel_title"), MAIN_KB)
+        elif data == "btn_update": tg_answer_cb(cb_id); start_chat_update()
         elif data.startswith("rst_"): r_txt = do_reset(data[4:]); tg_answer_cb(cb_id, r_txt); out(t("reset_counters") + "\n" + format_consumables(), RESET_KB)
         elif data.startswith("move_"): axis = data[5:]; tg_answer_cb(cb_id, t("moving_axis", axis.upper())); threading.Thread(target=_lube_worker, args=(axis,), daemon=True).start()
         return
@@ -2678,6 +2689,7 @@ def _handle_update(item):
     elif txt.startswith("/consumables"): tg_send(format_consumables(), MAIN_KB)
     elif txt.startswith("/status"): send_usb_photo(format_status(), MAIN_KB)
     elif txt.startswith("/spools"): view, kb = build_spools_view(); tg_send(view, kb)
+    elif txt.startswith("/update"): start_chat_update()
     elif txt.startswith(("/start", "/help")): awaiting_spool = False; edit_spool_id = None; tg_send(t("panel_title"), MAIN_KB)
 
 # ==================== 11. WEB-СЕРВЕР MINI APP ====================
@@ -3548,7 +3560,7 @@ def _download_verified(name, meta, dest):
     return False
 
 
-def apply_update(update_info):
+def apply_update(update_info, msg_id=None):
     """Поэтапное обновление с уведомлениями в чат.
     Staged update with progress notifications in the chat."""
     with _update_lock:
@@ -3561,13 +3573,17 @@ def apply_update(update_info):
     files = manifest.get("files") or {}
     new_version = str(manifest.get("version") or update_info.get("version") or "")
     replaced = []
-    msg_id = None
     stage = "prepare"
     try:
         if not files:
             raise RuntimeError("empty manifest")
 
-        msg_id = _update_start_message(t("update_started", VERSION, new_version))
+        # msg_id может прийти из чата (/update или кнопка) — тогда продолжаем
+        # править то же сообщение и не шлём новое.
+        # msg_id may come from the chat (/update or the button): keep editing the
+        # same message instead of sending a new one.
+        if not msg_id:
+            msg_id = _update_start_message(t("update_started", VERSION, new_version))
         _update_set_stage(stage)
 
         shutil.rmtree(UPDATE_STAGING, ignore_errors=True)
@@ -3656,6 +3672,39 @@ def apply_update(update_info):
     finally:
         with _update_lock:
             _update_running[0] = False
+
+
+def _chat_update_worker(msg_id):
+    """Проверяет и применяет обновление из чата, не блокируя опрос Telegram.
+    Checks and applies an update from the chat without blocking Telegram polling."""
+    try:
+        _update_edit(msg_id, t("cmd_update_checking"))
+        update = check_for_updates()
+        if not update:
+            text = t("cmd_update_uptodate", VERSION)
+            err = _last_check.get("error") or ""
+            if err:
+                text += "\n" + t("update_error", esc(err))
+            _update_edit(msg_id, text)
+            return
+        apply_update(update, msg_id)
+    except Exception as e:
+        log.exception("Обновление из чата не удалось / chat update failed: %s", e)
+        _update_edit(msg_id, t("update_error", esc(str(e))))
+
+
+def start_chat_update():
+    """Запускает обновление бота прямо из чата (команда /update или кнопка
+    «🚀 Обновление»). Работает даже когда Mini App недоступен (например, упал
+    туннель), потому что идёт через Telegram, а не через панель.
+    Starts an OTA update from the chat (the /update command or the button). It
+    works even when the Mini App is down (e.g. the tunnel died) because it goes
+    through Telegram, not through the panel."""
+    if _update_running[0]:
+        tg_send(t("cmd_update_busy"))
+        return
+    msg_id = _update_start_message(t("cmd_update_checking"))
+    threading.Thread(target=_chat_update_worker, args=(msg_id,), daemon=True).start()
 
 
 def _confirm_pending_update():

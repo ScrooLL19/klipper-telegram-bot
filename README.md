@@ -14,7 +14,7 @@ A lightweight Telegram bot with a built-in **Telegram Mini App** for **Klipper +
 
 **🤖 Telegram chat**
 - **Inline menu:** `📊 Status` (photo + temperatures + progress), `📈 Stats`, `🧵 Spools`, `🧰 Consumables`, `🔧 Maintenance` (axis `X`/`Y`/`Z` lubrication runs, counter resets).
-- **Commands:** `/start`, `/help`, `/status`, `/stats`, `/spools`, `/consumables`.
+- **Commands:** `/start`, `/help`, `/status`, `/stats`, `/spools`, `/consumables`, `/update`.
 - **Spool management in chat:** add, edit weight/material/name, delete, assign a spool to a CFS slot or to the single-spool mode.
 - **Notifications:**
   - job start card with model thumbnail, ETA, cost breakdown and active CFS slots (with inline spool swap);
@@ -70,6 +70,7 @@ Default directory: `/root/printer_tg_bot` (falls back to `$HOME/printer_tg_bot`)
 ### 🔄 Update
 
 - **From the Mini App (recommended):** `⚙️ Settings → 🚀 Bot update → 🔄 Check → ⬇️ Install`. Progress is reported both in the panel and in the chat; the backend is compiled in memory before replacing files, and a failed update rolls back automatically.
+- **From the chat (works even when the Mini App / tunnel is down):** the `/update` command or the `🚀 Update` button in the main menu checks for and installs the update; progress is shown right in the chat.
 - **By re-running the installer:** same command as above. `secrets.ini`, `config.ini` and `printer_state.json` are preserved.
 
 ### 🗑 Uninstall
@@ -125,7 +126,7 @@ Stops and removes the service, stops `cloudflared` by PID, removes the install d
 
 **🤖 Чат Telegram**
 - **Меню на кнопках:** `📊 Статус` (фото + температуры + прогресс), `📈 Статистика`, `🧵 Катушки`, `🧰 Расходники`, `🔧 ТО` (прогон осей `X`/`Y`/`Z`, сброс счётчиков).
-- **Команды:** `/start`, `/help`, `/status`, `/stats`, `/spools`, `/consumables`.
+- **Команды:** `/start`, `/help`, `/status`, `/stats`, `/spools`, `/consumables`, `/update`.
 - **Управление катушками в чате:** добавить, изменить вес/материал/название, удалить, назначить на слот CFS или на одиночную катушку.
 - **Уведомления:**
   - карточка старта печати с превью модели, временем окончания, расчётом стоимости и активными слотами CFS (со сменой катушки прямо под сообщением);
@@ -181,6 +182,7 @@ python3 -c "import urllib.request as u; open('/tmp/install.sh','wb').write(u.url
 ### 🔄 Обновление
 
 - **Из Mini App (рекомендуется):** `⚙️ Настройки → 🚀 Обновление бота → 🔄 Проверить → ⬇️ Установить`. Прогресс виден и в панели, и в чате; перед заменой бэкенд компилируется в памяти, при ошибке выполняется откат.
+- **Из чата (работает даже когда Mini App / туннель недоступны):** команда `/update` или кнопка `🚀 Обновление` в главном меню проверяет и ставит обновление; прогресс виден прямо в чате.
 - **Повторным запуском установщика:** та же команда. `secrets.ini`, `config.ini` и `printer_state.json` сохраняются.
 
 ### 🗑 Удаление
