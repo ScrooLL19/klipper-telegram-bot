@@ -37,7 +37,7 @@ _no_proxy_value = ",".join(
 os.environ["no_proxy"] = _no_proxy_value
 os.environ["NO_PROXY"] = _no_proxy_value
 
-VERSION = "1.7.25"
+VERSION = "1.7.26"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -736,6 +736,13 @@ CUSTOM_CAM_URL = ""
 CUSTOM_GCODES_DIR = ""
 CUSTOM_TIMELAPSE_DIR = ""
 USE_CLOUDFLARED = True
+# Пускать ли cloudflared через прокси. По умолчанию нет: Cloudflare доступен
+# напрямую, а прокси нужен только боту для Telegram. Включайте, только если из
+# сети принтера нет прямого доступа к Cloudflare.
+# Whether cloudflared goes through the proxy. Default no: Cloudflare is reachable
+# directly and the proxy is only for the bot's Telegram traffic. Enable only when
+# the printer's network has no direct route to Cloudflare.
+TUNNEL_USE_PROXY = False
 WEBAPP_PORT = 8088
 # Watchdog quick-tunnel: проверяем доступность Mini App нечасто, чтобы не грузить
 # слабый принтер. Интервал 120 с, 3 подряд ошибки, пауза 15 мин между рестартами.
@@ -804,6 +811,7 @@ if os.path.exists(SECRETS_FILE) or os.path.exists(CONFIG_FILE):
     if config.has_option("costs", "printer_power_kw"): PRINTER_POWER_KW = config.getfloat("costs", "printer_power_kw")
     if config.has_option("costs", "depreciation_per_hour"): DEPRECIATION_PER_HOUR = config.getfloat("costs", "depreciation_per_hour")
     if config.has_option("advanced", "use_cloudflared"): USE_CLOUDFLARED = config.getboolean("advanced", "use_cloudflared")
+    if config.has_option("advanced", "tunnel_use_proxy"): TUNNEL_USE_PROXY = config.getboolean("advanced", "tunnel_use_proxy")
     if config.has_option("advanced", "webapp_port"): WEBAPP_PORT = config.getint("advanced", "webapp_port")
     if config.has_option("advanced", "tunnel_health_interval"): TUNNEL_HEALTH_INTERVAL = config.getint("advanced", "tunnel_health_interval")
     if config.has_option("advanced", "tunnel_fail_threshold"): TUNNEL_FAIL_THRESHOLD = config.getint("advanced", "tunnel_fail_threshold")
@@ -4562,16 +4570,21 @@ def _tunnel_worker():
         return
     while True:
         try:
-            # cloudflared идёт к edge Cloudflare НАПРЯМУЮ: прокси нужен только боту
-            # для Telegram. Если оставить http_proxy/https_proxy в окружении,
-            # cloudflared пойдёт через прокси, не сможет поднять туннель, и Mini App
-            # отдаст Cloudflare Error 1033.
-            # cloudflared connects to the Cloudflare edge DIRECTLY: the proxy is only
-            # for the bot's Telegram traffic. Keeping http_proxy/https_proxy in the
-            # environment makes cloudflared tunnel through the proxy, the tunnel fails
-            # to come up and the Mini App shows Cloudflare Error 1033.
-            cf_env = {k: v for k, v in os.environ.items()
-                      if k.lower() not in ("http_proxy", "https_proxy", "all_proxy", "ftp_proxy")}
+            # cloudflared по умолчанию идёт к edge Cloudflare НАПРЯМУЮ: прокси нужен
+            # только боту для Telegram. Если оставить http_proxy/https_proxy в
+            # окружении, cloudflared пойдёт через прокси, не сможет поднять туннель, и
+            # Mini App отдаст Cloudflare Error 1033 / ERR_NAME_NOT_RESOLVED.
+            # Если прямого доступа к Cloudflare из сети нет — включите
+            # [advanced] tunnel_use_proxy = true, тогда cloudflared пойдёт через прокси.
+            # cloudflared reaches the Cloudflare edge DIRECTLY by default: the proxy
+            # is only for the bot's Telegram traffic. If a network has no direct route
+            # to Cloudflare, set [advanced] tunnel_use_proxy = true to use the proxy.
+            if TUNNEL_USE_PROXY:
+                cf_env = None
+                log.info("cloudflared: используется прокси / using the proxy")
+            else:
+                cf_env = {k: v for k, v in os.environ.items()
+                          if k.lower() not in ("http_proxy", "https_proxy", "all_proxy", "ftp_proxy")}
             proc = subprocess.Popen([CLOUDFLARED_BIN, "tunnel", "--url", "http://127.0.0.1:%d" % WEBAPP_PORT, "--protocol", "http2", "--no-autoupdate"], env=cf_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             with _tunnel_lock:
                 _tunnel_proc = proc
@@ -4595,7 +4608,15 @@ def _tunnel_worker():
                         # Меняем только кнопку меню, в чат ничего не пишем.
                         # Only the menu button is refreshed; the chat stays silent.
                         _refresh_menu_button()
-            proc.wait()
+                elif re.search(r"ERR|WRN|error|fail|dial|refus|timeout|unable|resolv|proxy|retry",
+                               line, re.I):
+                    # Раньше ошибки cloudflared не попадали в лог — без них нельзя
+                    # понять, почему туннель не поднимается (1033 / NAME_NOT_RESOLVED).
+                    # cloudflared errors were not logged before; without them a tunnel
+                    # failure (1033 / NAME_NOT_RESOLVED) cannot be diagnosed.
+                    log.warning("cloudflared: %s", line.rstrip())
+            code = proc.wait()
+            log.warning("cloudflared завершился / exited with code %s", code)
             with _tunnel_lock:
                 if _tunnel_proc is proc:
                     _tunnel_proc = None
