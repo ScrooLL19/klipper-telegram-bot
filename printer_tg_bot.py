@@ -37,7 +37,7 @@ _no_proxy_value = ",".join(
 os.environ["no_proxy"] = _no_proxy_value
 os.environ["NO_PROXY"] = _no_proxy_value
 
-VERSION = "1.7.28"
+VERSION = "1.7.29"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -2764,7 +2764,36 @@ def _handle_update(item):
 WEBAPP_FILE = os.path.join(BASE_DIR, "webapp.html")
 CLOUDFLARED_BIN = os.path.join(BASE_DIR, "cloudflared")
 PUBLIC_WEBAPP_URL = ""
-WEBAPP_SECRET = uuid.uuid4().hex
+# Ключ панели переживает перезапуски: хранится в secrets.ini ([webapp] secret).
+# Случайный uuid на каждый старт ломал авторизацию после тихих рестартов
+# watchdog и OTA: старый #key= в кнопке/закладке становился невалидным, панель
+# открывалась, но /api/state отвечал 401 («нет связи с принтером»).
+# The panel key survives restarts: persisted in secrets.ini ([webapp] secret).
+# A per-boot random uuid broke auth after silent watchdog/OTA restarts: the old
+# #key= in the cached button/bookmark became invalid and the panel showed
+# "no printer connection" (401 on /api/state).
+WEBAPP_SECRET = ""
+try:
+    _secret_cfg = configparser.ConfigParser()
+    if os.path.exists(SECRETS_FILE):
+        _secret_cfg.read(SECRETS_FILE, encoding="utf-8")
+    if _secret_cfg.has_option("webapp", "secret"):
+        WEBAPP_SECRET = _secret_cfg.get("webapp", "secret")
+except Exception as e:
+    log.warning("secrets.ini: не прочитан ключ панели / secret not read: %s", e)
+if not WEBAPP_SECRET:
+    WEBAPP_SECRET = uuid.uuid4().hex
+    try:
+        if not _secret_cfg.has_section("webapp"):
+            _secret_cfg.add_section("webapp")
+        _secret_cfg.set("webapp", "secret", WEBAPP_SECRET)
+        with open(SECRETS_FILE, "w", encoding="utf-8") as f:
+            _secret_cfg.write(f)
+        log.info("Новый ключ панели сохранён в secrets.ini / fresh panel secret stored")
+    except OSError as e:
+        # Не удалось сохранить — живём с временным ключом до следующего старта.
+        # Could not persist; run with an ephemeral key until the next start.
+        log.warning("secrets.ini: не записан ключ панели / secret not stored: %s", e)
 _hist_cache = {"ts": 0.0, "totals": {}, "h7": 0.0, "h30": 0.0, "ok": 0, "hlen": 0,
                "d_lbl": [], "d_hrs": [], "d_jobs": [], "d_m": [], "d_cost": []}
 
