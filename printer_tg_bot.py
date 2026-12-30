@@ -37,7 +37,7 @@ _no_proxy_value = ",".join(
 os.environ["no_proxy"] = _no_proxy_value
 os.environ["NO_PROXY"] = _no_proxy_value
 
-VERSION = "1.7.27"
+VERSION = "1.7.28"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -315,6 +315,9 @@ LANG = {
         "cmd_update_uptodate": "✅ Уже установлена последняя версия (v%s).",
         "cmd_update_busy": "⏳ Обновление уже выполняется, подождите…",
         "restart_question": "♻️ Перезапустить бота? Печать не прервётся, но панель Mini App на пару секунд отвалится.",
+        "url_none": "⏳ Живого адреса панели пока нет: туннель пересоздаётся. Загляни через пару минут.",
+        "url_alive": "🌐 Адрес панели: <a href=\"%s\">%s</a>\nТуннель жив, кнопка в меню актуальна.",
+        "url_dead": "🌐 Адрес панели: %s\nНо туннель не отвечает (%s). Watchdog уже пересоздаёт его.",
         "restart_confirm": "🔁 Перезапустить",
         "restart_done": "♻️ Бот перезапускается…",
         "missed_not_found": "Пропущенная печать не найдена в истории: %s",
@@ -534,6 +537,9 @@ LANG = {
         "cmd_update_uptodate": "✅ Already on the latest version (v%s).",
         "cmd_update_busy": "⏳ An update is already running, please wait…",
         "restart_question": "♻️ Restart the bot? Printing will not stop, but the Mini App panel drops for a few seconds.",
+        "url_none": "⏳ No live panel address yet: the tunnel is being recreated. Check back in a couple of minutes.",
+        "url_alive": "🌐 Panel address: <a href=\"%s\">%s</a>\nThe tunnel is healthy, the menu button is up to date.",
+        "url_dead": "🌐 Panel address: %s\nBut the tunnel does not answer (%s). The watchdog is recreating it.",
         "restart_confirm": "🔁 Restart",
         "restart_done": "♻️ Restarting the bot…",
         "missed_not_found": "Missed print not found in history: %s",
@@ -760,6 +766,19 @@ TUNNEL_RESTART_COOLDOWN = 900
 # Таймаут проверки доступности туннеля (сек).
 # Timeout for a single tunnel availability probe (s).
 TIMEOUT_TUNNEL_PROBE = 8
+# trycloudflare иногда выдаёт hostname, но не регистрирует его DNS (квота на
+# частое создание quick-туннелей): туннель поднят, а адрес отвечает NXDOMAIN
+# часами — кнопка Mini App ведёт в никуда. Поэтому URL публикуется только
+# после проверки живости, а при провале туннель пересоздаётся с
+# экспоненциальной паузой, чтобы не усугублять квоту.
+# trycloudflare can hand out a hostname without registering its DNS (quota on
+# frequent quick tunnels): the tunnel is up yet the address stays NXDOMAIN for
+# hours, so the menu button leads nowhere. Publish the URL only after it is
+# proven live, and recreate the tunnel with exponential backoff on failure.
+TUNNEL_VERIFY_TIMEOUT = 60
+TUNNEL_VERIFY_INTERVAL = 5
+TUNNEL_BACKOFF_BASE = 60
+TUNNEL_BACKOFF_MAX = 1800
 # Второй эшелон watchdog: локальный сервер не отвечает LOCAL_FAIL_THRESHOLD
 # проверок подряд, либо публичный URL не ожил за TUNNEL_RECOVERY_GRACE после
 # рестарта туннеля — делаем тихий полный перезапуск процесса (os.execv),
@@ -835,6 +854,8 @@ if os.path.exists(SECRETS_FILE) or os.path.exists(CONFIG_FILE):
     if config.has_option("advanced", "tunnel_fail_threshold"): TUNNEL_FAIL_THRESHOLD = config.getint("advanced", "tunnel_fail_threshold")
     if config.has_option("advanced", "tunnel_restart_cooldown"): TUNNEL_RESTART_COOLDOWN = config.getint("advanced", "tunnel_restart_cooldown")
     if config.has_option("advanced", "local_fail_threshold"): LOCAL_FAIL_THRESHOLD = config.getint("advanced", "local_fail_threshold")
+    if config.has_option("advanced", "tunnel_verify_timeout"): TUNNEL_VERIFY_TIMEOUT = config.getint("advanced", "tunnel_verify_timeout")
+    if config.has_option("advanced", "tunnel_backoff_max"): TUNNEL_BACKOFF_MAX = config.getint("advanced", "tunnel_backoff_max")
     if config.has_option("advanced", "tunnel_recovery_grace"): TUNNEL_RECOVERY_GRACE = config.getint("advanced", "tunnel_recovery_grace")
     if config.has_option("advanced", "bot_restart_cooldown"): BOT_RESTART_COOLDOWN = config.getint("advanced", "bot_restart_cooldown")
     if config.has_option("advanced", "spool_tracking"): SPOOL_TRACKING_DEFAULT = config.getboolean("advanced", "spool_tracking")
@@ -2730,6 +2751,13 @@ def _handle_update(item):
     elif txt.startswith("/spools"): view, kb = build_spools_view(); tg_send(view, kb)
     elif txt.startswith("/update"): start_chat_update()
     elif txt.startswith("/restart"): tg_send(t("restart_question"), get_restart_kb())
+    elif txt.startswith("/url"):
+        u = PUBLIC_WEBAPP_URL
+        if not u:
+            tg_send(t("url_none"))
+        else:
+            ok, why = _probe_public_url(u)
+            tg_send(t("url_alive", u, u) if ok else t("url_dead", u, why))
     elif txt.startswith(("/start", "/help")): awaiting_spool = False; edit_spool_id = None; tg_send(t("panel_title"), MAIN_KB)
 
 # ==================== 11. WEB-СЕРВЕР MINI APP ====================
@@ -4597,6 +4625,44 @@ def _stop_tunnel():
         pass
 
 
+def _probe_public_url(url):
+    """Проверяет конкретный публичный адрес: сначала DNS (NXDOMAIN — главный
+    способ смерти quick-туннеля), затем HTTP ping через туннель.
+    Probes one specific public URL: DNS first (NXDOMAIN is how quick tunnels
+    die), then an HTTP ping through the tunnel. Returns (ok, reason)."""
+    host = urllib.parse.urlparse(url).hostname or ""
+    try:
+        socket.getaddrinfo(host, 443)
+    except OSError as e:
+        return False, "dns: %s" % e
+    try:
+        with urllib.request.urlopen(url + "/api/ping", timeout=TIMEOUT_TUNNEL_PROBE) as r:
+            if r.status == 200:
+                return True, ""
+            return False, "http %s" % r.status
+    except Exception as e:
+        return False, "http: %s" % e
+
+
+def _confirm_tunnel(url):
+    """Ждёт, пока свежий trycloudflare-адрес реально заработает: Cloudflare
+    регистрирует DNS-запись туннеля с задержкой в минуту и больше, а при
+    переполнении квоты не регистрирует вовсе.
+    Waits until a fresh trycloudflare address actually answers: Cloudflare
+    registers the tunnel's DNS with delays of a minute or more, and once the
+    quota is exhausted it never registers it at all."""
+    deadline = time.time() + TUNNEL_VERIFY_TIMEOUT
+    reason = ""
+    while time.time() < deadline:
+        ok, reason = _probe_public_url(url)
+        if ok:
+            return True
+        time.sleep(TUNNEL_VERIFY_INTERVAL)
+    log.warning("Туннель %s не ожил за %d с: %s / tunnel never went live",
+                url, TUNNEL_VERIFY_TIMEOUT, reason)
+    return False
+
+
 def _tunnel_worker():
     global PUBLIC_WEBAPP_URL, _tunnel_proc
     if not USE_CLOUDFLARED:
@@ -4605,7 +4671,9 @@ def _tunnel_worker():
     if not os.path.isfile(CLOUDFLARED_BIN):
         log.warning("cloudflared не найден: %s", CLOUDFLARED_BIN)
         return
+    fail_rounds = 0
     while True:
+        unconfirmed = None
         try:
             # cloudflared по умолчанию идёт к edge Cloudflare НАПРЯМУЮ: прокси нужен
             # только боту для Telegram. Если оставить http_proxy/https_proxy в
@@ -4639,12 +4707,23 @@ def _tunnel_worker():
                 # cloudflared prints it, and the bot used to set a bogus menu URL.
                 if m and m.group(1) != "api":
                     url = m.group(0)
-                    if url != PUBLIC_WEBAPP_URL:
-                        PUBLIC_WEBAPP_URL = url
-                        log.info("Mini App URL: %s", url)
-                        # Меняем только кнопку меню, в чат ничего не пишем.
-                        # Only the menu button is refreshed; the chat stays silent.
-                        _refresh_menu_button()
+                    if url != PUBLIC_WEBAPP_URL and url != unconfirmed:
+                        # Не публикуем адрес, пока Cloudflare не зарегистрировал
+                        # его DNS и туннель не отвечает: иначе кнопка поведёт на
+                        # NXDOMAIN — ровно тот баг, что ломал панель.
+                        # Never publish an address until its DNS is registered
+                        # and the tunnel answers: that is exactly the bug that
+                        # broke the panel (button leading to NXDOMAIN).
+                        if _confirm_tunnel(url):
+                            PUBLIC_WEBAPP_URL = url
+                            log.info("Mini App URL: %s", url)
+                            # Меняем только кнопку меню, в чат ничего не пишем.
+                            # Only the menu button is refreshed; the chat stays silent.
+                            _refresh_menu_button()
+                        else:
+                            unconfirmed = url
+                            proc.terminate()
+                            break
                 elif re.search(r"ERR|WRN|error|fail|dial|refus|timeout|unable|resolv|proxy|retry",
                                line, re.I):
                     # Раньше ошибки cloudflared не попадали в лог — без них нельзя
@@ -4660,6 +4739,17 @@ def _tunnel_worker():
         except Exception as e:
             log.warning("Tunnel err: %s", e)
             time.sleep(10)
+        if unconfirmed:
+            # Облако выдало мёртвый домен: пауза растёт экспоненциально, чтобы
+            # частыми пересозданиями не сжигать квоту trycloudflare.
+            # The cloud handed out a dead domain: grow the pause exponentially so
+            # frequent recreations do not burn the trycloudflare quota.
+            fail_rounds += 1
+            delay = min(TUNNEL_BACKOFF_BASE * (2 ** (fail_rounds - 1)), TUNNEL_BACKOFF_MAX)
+            log.warning("Новый туннель не ожил, пауза %d с / fresh tunnel dead, backing off %d s", delay, delay)
+            time.sleep(delay)
+        else:
+            fail_rounds = 0
 
 
 def _local_webapp_ok():
@@ -4674,26 +4764,12 @@ def _local_webapp_ok():
 
 
 def _tunnel_health_check():
-    """Проверяет доступность Mini App по публичному URL: сначала DNS (именно
-    ERR_NAME_NOT_RESOLVED губит Mini App), затем HTTP GET через туннель.
-    Возвращает (ok, reason).
-    Probes the public Mini App URL: DNS first (a missing record is what breaks
-    the Mini App), then an HTTP GET through the tunnel. Returns (ok, reason)."""
+    """Проверяет доступность Mini App по публичному URL. Возвращает (ok, reason).
+    Probes the public Mini App URL. Returns (ok, reason)."""
     url = PUBLIC_WEBAPP_URL
     if not url:
         return True, ""
-    host = urllib.parse.urlparse(url).hostname or ""
-    try:
-        socket.getaddrinfo(host, 443)
-    except OSError as e:
-        return False, "dns: %s" % e
-    try:
-        with urllib.request.urlopen(url + "/api/ping", timeout=TIMEOUT_TUNNEL_PROBE) as r:
-            if r.status == 200:
-                return True, ""
-            return False, "http %s" % r.status
-    except Exception as e:
-        return False, "http: %s" % e
+    return _probe_public_url(url)
 
 
 def _silent_bot_restart(reason):
@@ -4735,6 +4811,7 @@ def _tunnel_watchdog():
         return
     fails = 0
     local_fails = 0
+    no_url = 0
     last_restart = 0.0
     last_bot_restart = 0.0
     recovery_deadline = 0.0
@@ -4746,7 +4823,20 @@ def _tunnel_watchdog():
             time.sleep(TUNNEL_HEALTH_INTERVAL)
             if not PUBLIC_WEBAPP_URL:
                 fails = 0
+                # Публичного адреса нет долго: cloudflared жив, но живой домен
+                # не выдаёт (квота/ошибка API). Пинаем воркер в цикл пересоздания,
+                # иначе watchdog уснул бы навсегда на пустом URL.
+                # No public address for a long time: cloudflared is alive but the
+                # cloud never yields a working domain (quota/API error). Kick the
+                # worker back into its recreate loop — otherwise an empty URL
+                # would put the watchdog to sleep forever.
+                no_url += 1
+                log.warning("Нет живого адреса панели (%d проверок) / no live panel URL for %d check(s)", no_url, no_url)
+                if no_url >= TUNNEL_FAIL_THRESHOLD:
+                    no_url = 0
+                    _stop_tunnel()
                 continue
+            no_url = 0
             ok, reason = _tunnel_health_check()
             if ok:
                 if fails:
