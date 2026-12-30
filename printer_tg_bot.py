@@ -37,7 +37,7 @@ _no_proxy_value = ",".join(
 os.environ["no_proxy"] = _no_proxy_value
 os.environ["NO_PROXY"] = _no_proxy_value
 
-VERSION = "1.7.26"
+VERSION = "1.7.27"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -314,6 +314,9 @@ LANG = {
         "cmd_update_checking": "🔄 Проверяю обновления…",
         "cmd_update_uptodate": "✅ Уже установлена последняя версия (v%s).",
         "cmd_update_busy": "⏳ Обновление уже выполняется, подождите…",
+        "restart_question": "♻️ Перезапустить бота? Печать не прервётся, но панель Mini App на пару секунд отвалится.",
+        "restart_confirm": "🔁 Перезапустить",
+        "restart_done": "♻️ Бот перезапускается…",
         "missed_not_found": "Пропущенная печать не найдена в истории: %s",
         "missed_processing": "Обработка пропущенного завершения: %s (статус %s)",
         "missed_error": "Ошибка обработки пропущенного завершения",
@@ -530,6 +533,9 @@ LANG = {
         "cmd_update_checking": "🔄 Checking for updates…",
         "cmd_update_uptodate": "✅ Already on the latest version (v%s).",
         "cmd_update_busy": "⏳ An update is already running, please wait…",
+        "restart_question": "♻️ Restart the bot? Printing will not stop, but the Mini App panel drops for a few seconds.",
+        "restart_confirm": "🔁 Restart",
+        "restart_done": "♻️ Restarting the bot…",
         "missed_not_found": "Missed print not found in history: %s",
         "missed_processing": "Processing missed completion: %s (status %s)",
         "missed_error": "Error processing missed completion",
@@ -754,6 +760,18 @@ TUNNEL_RESTART_COOLDOWN = 900
 # Таймаут проверки доступности туннеля (сек).
 # Timeout for a single tunnel availability probe (s).
 TIMEOUT_TUNNEL_PROBE = 8
+# Второй эшелон watchdog: локальный сервер не отвечает LOCAL_FAIL_THRESHOLD
+# проверок подряд, либо публичный URL не ожил за TUNNEL_RECOVERY_GRACE после
+# рестарта туннеля — делаем тихий полный перезапуск процесса (os.execv),
+# не чаще одного раза в BOT_RESTART_COOLDOWN. Печати он не прерывает:
+# Klipper печатает автономно.
+# Second watchdog echelon: silent full process restart (os.execv) when the
+# local server stays down for LOCAL_FAIL_THRESHOLD checks or the public URL
+# does not recover within TUNNEL_RECOVERY_GRACE after a tunnel restart, at
+# most once per BOT_RESTART_COOLDOWN. Prints survive it — Klipper runs alone.
+LOCAL_FAIL_THRESHOLD = 3
+TUNNEL_RECOVERY_GRACE = 900
+BOT_RESTART_COOLDOWN = 3600
 # Учёт катушек управляется только через config.ini ([advanced] spool_tracking):
 # в панели переключателя нет — он не сохранялся и путал пользователя.
 # Spool tracking is controlled by config.ini only ([advanced] spool_tracking):
@@ -816,6 +834,9 @@ if os.path.exists(SECRETS_FILE) or os.path.exists(CONFIG_FILE):
     if config.has_option("advanced", "tunnel_health_interval"): TUNNEL_HEALTH_INTERVAL = config.getint("advanced", "tunnel_health_interval")
     if config.has_option("advanced", "tunnel_fail_threshold"): TUNNEL_FAIL_THRESHOLD = config.getint("advanced", "tunnel_fail_threshold")
     if config.has_option("advanced", "tunnel_restart_cooldown"): TUNNEL_RESTART_COOLDOWN = config.getint("advanced", "tunnel_restart_cooldown")
+    if config.has_option("advanced", "local_fail_threshold"): LOCAL_FAIL_THRESHOLD = config.getint("advanced", "local_fail_threshold")
+    if config.has_option("advanced", "tunnel_recovery_grace"): TUNNEL_RECOVERY_GRACE = config.getint("advanced", "tunnel_recovery_grace")
+    if config.has_option("advanced", "bot_restart_cooldown"): BOT_RESTART_COOLDOWN = config.getint("advanced", "bot_restart_cooldown")
     if config.has_option("advanced", "spool_tracking"): SPOOL_TRACKING_DEFAULT = config.getboolean("advanced", "spool_tracking")
     if config.has_option("advanced", "github_raw_base"): GITHUB_RAW_BASE = config.get("advanced", "github_raw_base").rstrip("/")
 
@@ -954,6 +975,15 @@ def get_reset_kb():
             [{"text": t("rst_nozzle"), "callback_data": "rst_nozzle"}, {"text": t("rst_filter"), "callback_data": "rst_filter"}],
             [{"text": t("rst_ptfe"), "callback_data": "rst_ptfe"}, {"text": t("rst_cutter"), "callback_data": "rst_cutter"}],
             [{"text": t("rst_back"), "callback_data": "btn_maint"}]
+        ]
+    }
+
+def get_restart_kb():
+    """Кнопка подтверждения ручного перезапуска (команда /restart).
+    Confirmation keyboard for the manual /restart command."""
+    return {
+        "inline_keyboard": [
+            [{"text": t("restart_confirm"), "callback_data": "btn_restart_yes"}, {"text": t("cancel"), "callback_data": "btn_back"}]
         ]
     }
 
@@ -2551,6 +2581,12 @@ def _handle_update(item):
         elif data == "btn_maint": awaiting_spool = False; edit_spool_id = None; tg_answer_cb(cb_id); out(t("consumables_view"), MAINT_KB)
         elif data == "btn_resets": awaiting_spool = False; edit_spool_id = None; tg_answer_cb(cb_id); out(t("reset_counters") + "\n" + format_consumables(), RESET_KB)
         elif data == "btn_back": awaiting_spool = False; edit_spool_id = None; tg_answer_cb(cb_id); out(t("panel_title"), MAIN_KB)
+        elif data == "btn_restart_yes":
+            # Подтверждение уходит в чат, рестарт — с задержкой в отдельном
+            # треде, чтобы Telegram успел доставить сообщение.
+            # Send the confirmation first; restart runs delayed in a thread so
+            # Telegram has time to deliver the message.
+            awaiting_spool = False; edit_spool_id = None; tg_answer_cb(cb_id); out(t("restart_done")); threading.Thread(target=_delayed_bot_restart, daemon=True).start()
         elif data.startswith("rst_"): r_txt = do_reset(data[4:]); tg_answer_cb(cb_id, r_txt); out(t("reset_counters") + "\n" + format_consumables(), RESET_KB)
         elif data.startswith("move_"): axis = data[5:]; tg_answer_cb(cb_id, t("moving_axis", axis.upper())); threading.Thread(target=_lube_worker, args=(axis,), daemon=True).start()
         return
@@ -2693,6 +2729,7 @@ def _handle_update(item):
     elif txt.startswith("/status"): send_usb_photo(format_status(), MAIN_KB)
     elif txt.startswith("/spools"): view, kb = build_spools_view(); tg_send(view, kb)
     elif txt.startswith("/update"): start_chat_update()
+    elif txt.startswith("/restart"): tg_send(t("restart_question"), get_restart_kb())
     elif txt.startswith(("/start", "/help")): awaiting_spool = False; edit_spool_id = None; tg_send(t("panel_title"), MAIN_KB)
 
 # ==================== 11. WEB-СЕРВЕР MINI APP ====================
@@ -4659,19 +4696,48 @@ def _tunnel_health_check():
         return False, "http: %s" % e
 
 
+def _silent_bot_restart(reason):
+    """Полный перезапуск процесса бота через os.execv — тихо, только запись
+    в лог, без сообщений в Telegram. Печать не страдает: Klipper работает
+    автономно, состояние после старта подхватится из printer_state.json.
+    Full bot process restart via os.execv — silent, log only, no Telegram
+    messages. Prints survive it: Klipper runs standalone and state is
+    re-read from printer_state.json after the restart."""
+    log.warning("Тихий перезапуск бота / silent bot restart: %s", reason)
+    try:
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    except OSError as e:
+        log.error("execv не удался / restart failed: %s", e)
+
+
+def _delayed_bot_restart():
+    """Рестарт по кнопке /restart: ждём, пока Telegram доставит подтверждение.
+    Restart triggered by the /restart button: wait until Telegram delivers
+    the confirmation message."""
+    time.sleep(2)
+    _silent_bot_restart("команда /restart")
+
+
 def _tunnel_watchdog():
-    """Следит за доступностью Mini App и тихо перезапускает туннель при сбое.
-    Работает редко (интервал по умолчанию 120 с), перезапуск — только после
-    TUNNEL_FAIL_THRESHOLD подряд и не чаще TUNNEL_RESTART_COOLDOWN. Никаких
-    уведомлений в Telegram: только запись в лог.
-    Watches the Mini App and silently restarts the tunnel when it is down. It
-    runs infrequently (120 s by default), restarts only after
-    TUNNEL_FAIL_THRESHOLD consecutive failures and no more often than
-    TUNNEL_RESTART_COOLDOWN. Telegram is never notified — log only."""
+    """Следит за доступностью Mini App и лечит сбой в два эшелона: сначала
+    тихо перезапускает туннель, если публичный URL не ожил за TUNNEL_RECOVERY_GRACE
+    (или локальный сервер мёртв LOCAL_FAIL_THRESHOLD проверок) — тихо
+    перезапускает весь процесс бота. Работает редко (интервал по умолчанию
+    120 с), рестарты не чаще их cooldown'ов. Никаких уведомлений в Telegram:
+    только записи в лог.
+    Watches the Mini App with a two-echelon repair: first a silent tunnel
+    restart; if the public URL still has not recovered within
+    TUNNEL_RECOVERY_GRACE (or the local server stays down for
+    LOCAL_FAIL_THRESHOLD checks) it silently restarts the whole bot process.
+    Checks run every TUNNEL_HEALTH_INTERVAL seconds; each echelon honours its
+    cooldown. Telegram is never notified — log only."""
     if not USE_CLOUDFLARED:
         return
     fails = 0
+    local_fails = 0
     last_restart = 0.0
+    last_bot_restart = 0.0
+    recovery_deadline = 0.0
     # Первую проверку откладываем: туннель ещё поднимается при старте.
     # The first check is delayed: the tunnel is still starting up.
     time.sleep(TUNNEL_HEALTH_INTERVAL)
@@ -4686,18 +4752,38 @@ def _tunnel_watchdog():
                 if fails:
                     log.info("Mini App снова доступен / tunnel healthy again")
                 fails = 0
+                local_fails = 0
+                recovery_deadline = 0.0
                 continue
-            # Если и локальный сервер молчит — проблема не в туннеле.
-            # If the local server is down too, the tunnel is not the problem.
+            # Если и локальный сервер молчит — проблема не в туннеле:
+            # эшелон 2, тихий полный рестарт процесса.
+            # If the local server is down too, the tunnel is not the problem:
+            # echelon 2, silent full process restart.
             if not _local_webapp_ok():
-                log.warning("Mini App недоступен локально (%s); туннель не трогаем / local server down", reason)
+                local_fails += 1
                 fails = 0
+                log.warning("Mini App недоступен локально (%d/%d): %s; туннель не трогаем / local server down",
+                            local_fails, LOCAL_FAIL_THRESHOLD, reason)
+                if local_fails >= LOCAL_FAIL_THRESHOLD and time.time() - last_bot_restart >= BOT_RESTART_COOLDOWN:
+                    last_bot_restart = time.time()
+                    _silent_bot_restart("локальный сервер не отвечает / local server down")
+                    return
                 continue
+            local_fails = 0
             fails += 1
             log.warning("Mini App недоступен (%d/%d): %s", fails, TUNNEL_FAIL_THRESHOLD, reason)
+            # Прошлый рестарт туннеля не помог — дедлайн истёк, эшелон 2.
+            # A previous tunnel restart did not help and the deadline passed:
+            # escalate to echelon 2.
+            now = time.time()
+            if recovery_deadline and now > recovery_deadline:
+                recovery_deadline = 0.0
+                if now - last_bot_restart >= BOT_RESTART_COOLDOWN:
+                    last_bot_restart = now
+                    _silent_bot_restart("туннель не восстановился после рестарта / tunnel did not recover after restart")
+                    return
             if fails < TUNNEL_FAIL_THRESHOLD:
                 continue
-            now = time.time()
             if now - last_restart < TUNNEL_RESTART_COOLDOWN:
                 log.info("Перезапуск туннеля отложен (cooldown) / restart deferred")
                 continue
@@ -4707,6 +4793,7 @@ def _tunnel_watchdog():
             # _tunnel_worker сам поднимет cloudflared заново и обновит URL.
             # _tunnel_worker will relaunch cloudflared and refresh the URL.
             _stop_tunnel()
+            recovery_deadline = now + TUNNEL_RECOVERY_GRACE
         except Exception as e:
             log.warning("Tunnel watchdog err: %s", e)
 
