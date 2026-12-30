@@ -14,7 +14,7 @@ A lightweight Telegram bot with a built-in **Telegram Mini App** for **Klipper +
 
 **🤖 Telegram chat**
 - **Inline menu:** `📊 Status` (photo + temperatures + progress), `📈 Stats`, `🧵 Spools`, `🧰 Consumables`, `🔧 Maintenance` (axis `X`/`Y`/`Z` lubrication runs, counter resets).
-- **Commands:** `/start`, `/help`, `/status`, `/stats`, `/spools`, `/consumables`, `/update`.
+- **Commands:** `/start`, `/help`, `/status`, `/stats`, `/spools`, `/consumables`, `/update`, `/url`, `/restart`.
 - **Spool management in chat:** add, edit weight/material/name, delete, assign a spool to a CFS slot or to the single-spool mode.
 - **Notifications:**
   - job start card with model thumbnail, ETA, cost breakdown and active CFS slots (with inline spool swap);
@@ -40,7 +40,8 @@ A lightweight Telegram bot with a built-in **Telegram Mini App** for **Klipper +
 - All read-modify-write operations go through a single lock (`mutate_state`).
 - Mini App auth: panel key or signed Telegram `initData` (24 h lifetime, `chat_id` / `allowed_users` check). `Referer` is never trusted. The key and `initData` travel in headers, not in the URL.
 - OTA: `version.txt` → `manifest.json` (sha256 per file) → staging → verify → backup → replace → **automatic rollback** on any error. Files in subdirectories are supported.
-- **Tunnel watchdog:** every 2 min a light DNS + HTTP probe of the public Mini App URL. A dead quick-tunnel (`ERR_NAME_NOT_RESOLVED`) is restarted silently — a new `*.trycloudflare.com` domain is set on the chat menu button, logged only, **no chat notifications**. Tunable via `tunnel_health_interval`, `tunnel_fail_threshold`, `tunnel_restart_cooldown`.
+- **Tunnel watchdog (two echelons, fully silent):** every 2 min a DNS + HTTP probe of the public Mini App URL. A dead tunnel is restarted; a new quick-tunnel URL is published only after it actually resolves and answers (with exponential backoff against Cloudflare rate limits). If the local server stays down, or the tunnel does not recover after a restart, the whole bot process is silently restarted (`os.execv`, at most once per hour). Log only, **no chat notifications**. `/url` shows the current address and its health; `/restart` restarts the bot on demand. Tunable via `tunnel_health_interval`, `tunnel_fail_threshold`, `tunnel_restart_cooldown`, `tunnel_recovery_grace`, `bot_restart_cooldown`.
+- The Mini App panel key is generated once and stored in `secrets.ini` (`[webapp] secret`) — restarts and OTA updates no longer invalidate bookmarked links.
 
 ### 📦 Requirements
 
@@ -73,6 +74,25 @@ Default directory: `/root/printer_tg_bot` (falls back to `$HOME/printer_tg_bot`)
 - **From the chat (works even when the Mini App / tunnel is down):** the `/update` command checks for and installs the update; progress is shown right in the chat.
 - **By re-running the installer:** same command as above. `secrets.ini`, `config.ini` and `printer_state.json` are preserved.
 
+### 🌐 Stable Mini App URL (named Cloudflare tunnel)
+
+Quick tunnels (`*.trycloudflare.com`) get a **new random domain on every restart**, and some ISPs block the whole `trycloudflare.com` zone. For a permanent address use a **named tunnel** on your own domain (a Cloudflare account + a domain whose NS point to Cloudflare):
+
+1. On any machine with `cloudflared`: `cloudflared tunnel login`, `cloudflared tunnel create panel`, `cloudflared tunnel route dns panel panel.example.com`.
+2. Put the tunnel token (`cloudflared tunnel token panel`) into the printer's `secrets.ini`:
+   ```ini
+   [cloudflare]
+   token = <tunnel token>
+   ```
+3. In the printer's `config.ini`:
+   ```ini
+   [advanced]
+   tunnel_url = https://panel.example.com
+   ```
+4. Restart the service. The bot runs `cloudflared tunnel --no-autoupdate --protocol http2 run --token …` — the URL never changes and the menu button never goes stale.
+
+DNS note: after switching the domain's NS to Cloudflare, propagation can take up to 24 h; the tunnel connector itself works immediately.
+
 ### 🗑 Uninstall
 
 ```sh
@@ -93,6 +113,8 @@ Stops and removes the service, stops `cloudflared` by PID, removes the install d
 | Mini App not opening | `cloudflared` missing or blocked; check the log and `cloudflared.pid` |
 | Mini App stops resolving (`ERR_NAME_NOT_RESOLVED`) or shows Error 1033 | A quick tunnel dropped. The watchdog restarts `cloudflared` automatically; the real reason is now logged as `cloudflared: ...` lines in `printer_tg_bot.log`. Tune with `tunnel_health_interval` / `tunnel_fail_threshold` / `tunnel_restart_cooldown`. If the printer's network has no direct route to Cloudflare, set `[advanced] tunnel_use_proxy = true` (then `cloudflared` uses the Telegram proxy too). |
 | Mini App shows **Cloudflare Error 1033** after a Telegram proxy was configured | The proxy (`http_proxy`/`https_proxy`, e.g. via `procd_set_param env`) is inherited by `cloudflared`, so the tunnel is opened through the Telegram proxy and dies. The bot now starts `cloudflared` without the proxy and keeps `127.0.0.1` / `localhost` / `trycloudflare.com` out of it via `no_proxy`. Restart the service and check the log. |
+| Panel opens but shows "no connection to printer" / API 401 | The panel key changed after a restart (fixed in v1.7.29: the key is persisted in `secrets.ini`). Update to ≥ 1.7.29 and open the panel via the link from `/url`. |
+| `ERR_NAME_NOT_RESOLVED` keeps coming back on a quick tunnel | The ISP may block `trycloudflare.com`, or Cloudflare rate-limits frequent tunnel re-creation. Switch to a named tunnel (see above) for a stable domain. |
 
 ### 📁 Files
 
@@ -101,7 +123,7 @@ Stops and removes the service, stops `cloudflared` by PID, removes the install d
 | `printer_tg_bot.py` | bot, monitor loop and embedded HTTP server |
 | `webapp.html` | Mini App UI (single page, RU/EN) |
 | `config.ini` | default thresholds and prices (never overwritten by updates) |
-| `secrets.ini` | `token`, `chat_id`, optional `allowed_users` |
+| `secrets.ini` | `token`, `chat_id`, optional `allowed_users`; `[webapp] secret` (panel key), `[cloudflare] token` (named tunnel) |
 | `printer_state.json` | spools, counters, usage and settings (+ `.bak`) |
 | `install.sh` / `uninstall.sh` | install and clean removal |
 | `fetch.py` | pure-Python downloader with sha256 and progress bar |
@@ -126,7 +148,7 @@ Stops and removes the service, stops `cloudflared` by PID, removes the install d
 
 **🤖 Чат Telegram**
 - **Меню на кнопках:** `📊 Статус` (фото + температуры + прогресс), `📈 Статистика`, `🧵 Катушки`, `🧰 Расходники`, `🔧 ТО` (прогон осей `X`/`Y`/`Z`, сброс счётчиков).
-- **Команды:** `/start`, `/help`, `/status`, `/stats`, `/spools`, `/consumables`, `/update`.
+- **Команды:** `/start`, `/help`, `/status`, `/stats`, `/spools`, `/consumables`, `/update`, `/url`, `/restart`.
 - **Управление катушками в чате:** добавить, изменить вес/материал/название, удалить, назначить на слот CFS или на одиночную катушку.
 - **Уведомления:**
   - карточка старта печати с превью модели, временем окончания, расчётом стоимости и активными слотами CFS (со сменой катушки прямо под сообщением);
@@ -152,7 +174,8 @@ Stops and removes the service, stops `cloudflared` by PID, removes the install d
 - Все операции «прочитать → изменить → записать» идут под одним локом (`mutate_state`).
 - Авторизация Mini App: ключ панели или подписанный Telegram `initData` (срок 24 ч, проверка `chat_id` / `allowed_users`). `Referer` не используется. Ключ и `initData` передаются заголовками, а не в URL.
 - OTA: `version.txt` → `manifest.json` (sha256 по каждому файлу) → staging → проверка → бэкап → замена → **автоматический откат** при любой ошибке. Поддерживаются файлы в подкаталогах.
-- **Watchdog туннеля:** каждые 2 минуты лёгкая проверка DNS + HTTP публичного адреса Mini App. Если quick-tunnel «умер» (`ERR_NAME_NOT_RESOLVED`), туннель тихо перезапускается — новый домен `*.trycloudflare.com` прописывается в кнопку меню, всё пишется только в лог, **без уведомлений в чат**. Настраивается через `tunnel_health_interval`, `tunnel_fail_threshold`, `tunnel_restart_cooldown`.
+- **Watchdog туннеля (два эшелона, полностью тихий):** каждые 2 минуты проверка DNS + HTTP публичного адреса Mini App. Мёртвый туннель перезапускается; новый URL quick-туннеля публикуется только после того, как реально зарезолвился и ответил (с экспоненциальным backoff против квот Cloudflare). Если локальный сервер не отвечает или туннель не ожил после рестарта — тихо перезапускается весь процесс бота (`os.execv`, не чаще раза в час). Всё только в лог, **без уведомлений в чат**. `/url` показывает текущий адрес и его состояние; `/restart` перезапускает бота по запросу. Настраивается через `tunnel_health_interval`, `tunnel_fail_threshold`, `tunnel_restart_cooldown`, `tunnel_recovery_grace`, `bot_restart_cooldown`.
+- Ключ панели Mini App генерируется один раз и хранится в `secrets.ini` (`[webapp] secret`) — рестарты и OTA-обновления больше не ломают сохранённые ссылки.
 
 ### 📦 Требования
 
@@ -185,6 +208,25 @@ python3 -c "import urllib.request as u; open('/tmp/install.sh','wb').write(u.url
 - **Из чата (работает даже когда Mini App / туннель недоступны):** команда `/update` проверяет и ставит обновление; прогресс виден прямо в чате.
 - **Повторным запуском установщика:** та же команда. `secrets.ini`, `config.ini` и `printer_state.json` сохраняются.
 
+### 🌐 Стабильный адрес Mini App (именованный туннель Cloudflare)
+
+Quick-туннели (`*.trycloudflare.com`) получают **новый случайный домен при каждом рестарте**, а некоторые провайдеры блокируют всю зону `trycloudflare.com`. Постоянный адрес даёт **именованный туннель** на своём домене (аккаунт Cloudflare + домен, чьи NS указывают на Cloudflare):
+
+1. На любой машине с `cloudflared`: `cloudflared tunnel login`, `cloudflared tunnel create panel`, `cloudflared tunnel route dns panel panel.example.com`.
+2. Токен туннеля (`cloudflared tunnel token panel`) пропишите в `secrets.ini` на принтере:
+   ```ini
+   [cloudflare]
+   token = <токен туннеля>
+   ```
+3. В `config.ini` на принтере:
+   ```ini
+   [advanced]
+   tunnel_url = https://panel.example.com
+   ```
+4. Перезапустите службу. Бот запускает `cloudflared tunnel --no-autoupdate --protocol http2 run --token …` — адрес больше никогда не меняется, кнопка меню не «протухает».
+
+Про DNS: после смены NS домена на Cloudflare делегация может применяться до 24 ч; сам коннектор туннеля работает сразу.
+
 ### 🗑 Удаление
 
 ```sh
@@ -205,6 +247,8 @@ sh /root/printer_tg_bot/uninstall.sh
 | Mini App не открывается | Нет или заблокирован `cloudflared`; проверьте лог и `cloudflared.pid` |
 | Mini App перестаёт резолвиться (`ERR_NAME_NOT_RESOLVED`) или показывает Error 1033 | Упал quick-tunnel. Watchdog сам перезапускает `cloudflared`; настоящая причина теперь пишется в лог строками `cloudflared: ...` в `printer_tg_bot.log`. Настраивается через `tunnel_health_interval` / `tunnel_fail_threshold` / `tunnel_restart_cooldown`. Если из сети принтера нет прямого доступа к Cloudflare — включите `[advanced] tunnel_use_proxy = true` (тогда `cloudflared` тоже пойдёт через Telegram-прокси). |
 | Mini App показывает **Cloudflare Error 1033** после настройки прокси для Telegram | Прокси (`http_proxy`/`https_proxy`, например через `procd_set_param env`) наследуется `cloudflared`, туннель поднимается через Telegram-прокси и падает. Теперь бот запускает `cloudflared` без прокси и выводит `127.0.0.1` / `localhost` / `trycloudflare.com` из прокси через `no_proxy`. Перезапустите службу и проверьте лог. |
+| Панель открывается, но пишет «нет связи с принтером» / API 401 | Ключ панели менялся после рестарта (исправлено в v1.7.29: ключ хранится в `secrets.ini`). Обновитесь до ≥ 1.7.29 и откройте панель по ссылке из `/url`. |
+| `ERR_NAME_NOT_RESOLVED` возвращается снова и снова на quick-туннеле | Провайдер может блокировать `trycloudflare.com`, либо Cloudflare ограничивает частое пересоздание туннелей. Перейдите на именованный туннель (см. выше) — стабильный домен. |
 
 ### 📁 Файлы
 
@@ -213,7 +257,7 @@ sh /root/printer_tg_bot/uninstall.sh
 | `printer_tg_bot.py` | бот, цикл мониторинга и встроенный HTTP-сервер |
 | `webapp.html` | интерфейс Mini App (одна страница, RU/EN) |
 | `config.ini` | пороги и цены по умолчанию (обновлениями не перезаписывается) |
-| `secrets.ini` | `token`, `chat_id`, опционально `allowed_users` |
+| `secrets.ini` | `token`, `chat_id`, опционально `allowed_users`; `[webapp] secret` (ключ панели), `[cloudflare] token` (именованный туннель) |
 | `printer_state.json` | катушки, счётчики, расход и настройки (+ `.bak`) |
 | `install.sh` / `uninstall.sh` | установка и полное удаление |
 | `fetch.py` | загрузчик на чистом Python с sha256 и прогресс-баром |
