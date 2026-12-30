@@ -37,7 +37,7 @@ _no_proxy_value = ",".join(
 os.environ["no_proxy"] = _no_proxy_value
 os.environ["NO_PROXY"] = _no_proxy_value
 
-VERSION = "1.7.31"
+VERSION = "1.7.32"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -874,6 +874,16 @@ if os.path.exists(SECRETS_FILE) or os.path.exists(CONFIG_FILE):
     if config.has_option("advanced", "tunnel_url"): TUNNEL_URL = config.get("advanced", "tunnel_url").strip().rstrip("/")
     if config.has_option("advanced", "spool_tracking"): SPOOL_TRACKING_DEFAULT = config.getboolean("advanced", "spool_tracking")
     if config.has_option("advanced", "github_raw_base"): GITHUB_RAW_BASE = config.get("advanced", "github_raw_base").rstrip("/")
+
+# Хост именованного туннеля тоже исключаем из прокси: проба watchdog должна
+# идти напрямую, как с телефона (прокси нужен только для Telegram).
+# Exempt the named tunnel host from the proxy too: the watchdog probe must go
+# direct, like a phone (the proxy is only for Telegram).
+if TUNNEL_URL:
+    _tunnel_host = urllib.parse.urlparse(TUNNEL_URL).hostname or ""
+    if _tunnel_host and _tunnel_host not in os.environ.get("no_proxy", ""):
+        os.environ["no_proxy"] = os.environ["no_proxy"] + "," + _tunnel_host
+        os.environ["NO_PROXY"] = os.environ["no_proxy"]
 
 GCODES_DIR = ""
 TIMELAPSE_DIR = ""
@@ -4680,7 +4690,14 @@ def _probe_public_url(url):
     except OSError as e:
         return False, "dns: %s" % e
     try:
-        with urllib.request.urlopen(url + "/api/ping", timeout=TIMEOUT_TUNNEL_PROBE) as r:
+        # Cloudflare отбивает дефолтный UA Python-urllib (403 bot protection):
+        # без браузерного UA watchdog вечно считает живой туннель мёртвым.
+        # Cloudflare rejects the default Python-urllib UA (403 bot protection):
+        # without a browser UA the watchdog treats a healthy tunnel as dead.
+        req = urllib.request.Request(url + "/api/ping", headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                          "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"})
+        with urllib.request.urlopen(req, timeout=TIMEOUT_TUNNEL_PROBE) as r:
             if r.status == 200:
                 return True, ""
             return False, "http %s" % r.status
