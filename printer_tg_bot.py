@@ -37,7 +37,7 @@ _no_proxy_value = ",".join(
 os.environ["no_proxy"] = _no_proxy_value
 os.environ["NO_PROXY"] = _no_proxy_value
 
-VERSION = "1.7.30"
+VERSION = "1.7.31"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -4746,7 +4746,11 @@ def _tunnel_worker():
                 cf_env = {k: v for k, v in os.environ.items()
                           if k.lower() not in ("http_proxy", "https_proxy", "all_proxy", "ftp_proxy")}
             if named:
-                cmd = [CLOUDFLARED_BIN, "tunnel", "run", "--token", TUNNEL_TOKEN, "--no-autoupdate"]
+                # --no-autoupdate/--protocol — опции команды tunnel, а не run:
+                # после run cloudflared падает с «flag provided but not defined».
+                # --no-autoupdate/--protocol belong to the tunnel command, not run:
+                # after run cloudflared dies with "flag provided but not defined".
+                cmd = [CLOUDFLARED_BIN, "tunnel", "--no-autoupdate", "--protocol", "http2", "run", "--token", TUNNEL_TOKEN]
             else:
                 cmd = [CLOUDFLARED_BIN, "tunnel", "--url", "http://127.0.0.1:%d" % WEBAPP_PORT, "--protocol", "http2", "--no-autoupdate"]
             proc = subprocess.Popen(cmd, env=cf_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
