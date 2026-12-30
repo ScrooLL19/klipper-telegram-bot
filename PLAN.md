@@ -1,0 +1,1 @@
+v1.7.30 - named Cloudflare tunnel support: DONE (code+config.ini, rel: py_compile/smoke/manifest/LF/push) + setup for user: tunnel token to secrets.ini, tunnel_url to config.ini on printer, service restart

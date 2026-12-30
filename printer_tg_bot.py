@@ -37,7 +37,7 @@ _no_proxy_value = ",".join(
 os.environ["no_proxy"] = _no_proxy_value
 os.environ["NO_PROXY"] = _no_proxy_value
 
-VERSION = "1.7.29"
+VERSION = "1.7.30"
 
 # ==================== STATE CACHE / КЭШ СОСТОЯНИЯ ====================
 # Единственный безопасный способ изменить состояние — mutate_state().
@@ -779,6 +779,18 @@ TUNNEL_VERIFY_TIMEOUT = 60
 TUNNEL_VERIFY_INTERVAL = 5
 TUNNEL_BACKOFF_BASE = 60
 TUNNEL_BACKOFF_MAX = 1800
+# Именованный туннель Cloudflare — постоянный адрес на своём домене. Токен
+# хранится в secrets.ini ([cloudflare] token), домен — в config.ini
+# ([advanced] tunnel_url). Когда оба заданы, cloudflared работает через
+# именованный туннель, и адрес кнопки больше не ротится (quick-туннель
+# trycloudflare остаётся запасным вариантом без токена).
+# Cloudflared named tunnel — a permanent address on your own domain. The token
+# lives in secrets.ini ([cloudflare] token), the URL in config.ini
+# ([advanced] tunnel_url). With both set, cloudflared runs the named tunnel and
+# the menu button address never rotates (trycloudflare quick tunnels remain the
+# token-less fallback).
+TUNNEL_TOKEN = ""
+TUNNEL_URL = ""
 # Второй эшелон watchdog: локальный сервер не отвечает LOCAL_FAIL_THRESHOLD
 # проверок подряд, либо публичный URL не ожил за TUNNEL_RECOVERY_GRACE после
 # рестарта туннеля — делаем тихий полный перезапуск процесса (os.execv),
@@ -858,6 +870,8 @@ if os.path.exists(SECRETS_FILE) or os.path.exists(CONFIG_FILE):
     if config.has_option("advanced", "tunnel_backoff_max"): TUNNEL_BACKOFF_MAX = config.getint("advanced", "tunnel_backoff_max")
     if config.has_option("advanced", "tunnel_recovery_grace"): TUNNEL_RECOVERY_GRACE = config.getint("advanced", "tunnel_recovery_grace")
     if config.has_option("advanced", "bot_restart_cooldown"): BOT_RESTART_COOLDOWN = config.getint("advanced", "bot_restart_cooldown")
+    if config.has_option("cloudflare", "token"): TUNNEL_TOKEN = config.get("cloudflare", "token").strip()
+    if config.has_option("advanced", "tunnel_url"): TUNNEL_URL = config.get("advanced", "tunnel_url").strip().rstrip("/")
     if config.has_option("advanced", "spool_tracking"): SPOOL_TRACKING_DEFAULT = config.getboolean("advanced", "spool_tracking")
     if config.has_option("advanced", "github_raw_base"): GITHUB_RAW_BASE = config.get("advanced", "github_raw_base").rstrip("/")
 
@@ -4622,15 +4636,16 @@ TUNNEL_PID_FILE = os.path.join(BASE_DIR, "cloudflared.pid")
 
 def _stop_tunnel():
     """Останавливает туннель без внешних утилит (без killall/pkill).
-    Сбрасывает PUBLIC_WEBAPP_URL, чтобы watchdog не проверял устаревший адрес,
-    пока воркер не получит новый. Уведомлений в Telegram нет — только лог.
-    Stops the tunnel without external tools (no killall/pkill). Clears
-    PUBLIC_WEBAPP_URL so the watchdog never probes a stale address. Nothing is
-    sent to Telegram — log only."""
+    В quick-режиме сбрасывает PUBLIC_WEBAPP_URL, чтобы watchdog не проверял
+    устаревший адрес, пока воркер не получит новый; в режиме именованного
+    туннеля адрес статический — оставляем его. Уведомлений в Telegram нет.
+    Stops the tunnel without external tools (no killall/pkill). Quick mode
+    clears PUBLIC_WEBAPP_URL so the watchdog never probes a stale address;
+    with a named tunnel the address is static and stays. Log only."""
     global _tunnel_proc, PUBLIC_WEBAPP_URL
     with _tunnel_lock:
         proc, _tunnel_proc = _tunnel_proc, None
-    PUBLIC_WEBAPP_URL = ""
+    PUBLIC_WEBAPP_URL = TUNNEL_URL if (TUNNEL_TOKEN and TUNNEL_URL) else ""
     if proc is not None and proc.poll() is None:
         try:
             proc.terminate()
@@ -4700,6 +4715,17 @@ def _tunnel_worker():
     if not os.path.isfile(CLOUDFLARED_BIN):
         log.warning("cloudflared не найден: %s", CLOUDFLARED_BIN)
         return
+    # Именованный туннель (секреты в secrets.ini + домен в config.ini): адрес
+    # статический, публикуем сразу при старте — cloudflared сам переподключается,
+    # а DNS записи принадлежит зоне пользователя, а не ротится trycloudflare.
+    # A named tunnel (token in secrets.ini + domain in config.ini): the address
+    # is static, publish it right away — cloudflared reconnects on its own, and
+    # the DNS record belongs to the user's zone instead of rotating trycloudflare.
+    named = bool(TUNNEL_TOKEN and TUNNEL_URL)
+    if named:
+        PUBLIC_WEBAPP_URL = TUNNEL_URL
+        log.info("Mini App URL (named tunnel): %s", TUNNEL_URL)
+        _refresh_menu_button()
     fail_rounds = 0
     while True:
         unconfirmed = None
@@ -4719,7 +4745,11 @@ def _tunnel_worker():
             else:
                 cf_env = {k: v for k, v in os.environ.items()
                           if k.lower() not in ("http_proxy", "https_proxy", "all_proxy", "ftp_proxy")}
-            proc = subprocess.Popen([CLOUDFLARED_BIN, "tunnel", "--url", "http://127.0.0.1:%d" % WEBAPP_PORT, "--protocol", "http2", "--no-autoupdate"], env=cf_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if named:
+                cmd = [CLOUDFLARED_BIN, "tunnel", "run", "--token", TUNNEL_TOKEN, "--no-autoupdate"]
+            else:
+                cmd = [CLOUDFLARED_BIN, "tunnel", "--url", "http://127.0.0.1:%d" % WEBAPP_PORT, "--protocol", "http2", "--no-autoupdate"]
+            proc = subprocess.Popen(cmd, env=cf_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             with _tunnel_lock:
                 _tunnel_proc = proc
             try:
@@ -4734,7 +4764,7 @@ def _tunnel_worker():
                 # cloudflared печатает его, и раньше бот прописывал в кнопку мусор.
                 # The api.trycloudflare.com host is not a tunnel address: on failure
                 # cloudflared prints it, and the bot used to set a bogus menu URL.
-                if m and m.group(1) != "api":
+                if m and m.group(1) != "api" and not named:
                     url = m.group(0)
                     if url != PUBLIC_WEBAPP_URL and url != unconfirmed:
                         # Не публикуем адрес, пока Cloudflare не зарегистрировал
@@ -4762,6 +4792,12 @@ def _tunnel_worker():
                     log.warning("cloudflared: %s", line.rstrip())
             code = proc.wait()
             log.warning("cloudflared завершился / exited with code %s", code)
+            if named:
+                # Защита от быстрого цикла смертей (невалидный токен, нет связи):
+                # перезапуск не чаще, чем раз в 5 секунд.
+                # Guards a fast death loop (bad token, no connectivity): relaunch
+                # at most once per 5 seconds.
+                time.sleep(5)
             with _tunnel_lock:
                 if _tunnel_proc is proc:
                     _tunnel_proc = None
